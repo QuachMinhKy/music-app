@@ -265,7 +265,7 @@ fn handle_egui_key(a: &mut App, key: Key, shift: bool, ctrl: bool, alt: bool) {
 
 fn preferred_size(app: &App) -> Vec2 {
     let width = if app.aspect() < 1. {
-        [360., 405., 450., 495., 540.][app.window_size_idx()]
+        [396., 432., 468., 504., 540.][app.window_size_idx()]
     } else if app.aspect() == 1. {
         app.window_dims().0 as f32 * 10.5 + 16.
     } else {
@@ -290,6 +290,8 @@ struct Studio {
     edge_time: f32,
     smooth_bars: [f32; 32],
     smooth_peaks: [f32; 32],
+    cam_lifts: [f32; 3],
+    last_top_click: Option<Instant>,
 }
 
 impl Studio {
@@ -318,6 +320,8 @@ impl Studio {
             edge_time: 0.,
             smooth_bars: [0.0; 32],
             smooth_peaks: [0.0; 32],
+            cam_lifts: [0.0; 3],
+            last_top_click: None,
         }
     }
 
@@ -506,22 +510,32 @@ impl Studio {
 
             match snow_id {
                 "snow_classic" | "snow_blizzard" => {
+                    let hi_gfx = stage::quality(&self.app) > 0;
                     let r = stage::value(&self.app, "studio_snow")
-                        * (1.6 + d * 3.4)
+                        * (1.5 + d * 3.4)
                         * (1.0 + pulse * 0.22);
-                    let a = (0.28 + d * 0.55) * (0.75 + twinkle * 0.25);
-                    // Soft bokeh outer halo + crisp bright core
-                    painter.circle_filled(
-                        pos,
-                        r * 2.2,
-                        alpha(Color32::from_rgb(205, 228, 255), a * 0.16),
-                    );
-                    painter.circle_filled(
-                        pos,
-                        r * 1.35,
-                        alpha(Color32::from_rgb(230, 242, 255), a * 0.34),
-                    );
-                    painter.circle_filled(pos, r * 0.72, alpha(Color32::WHITE, a));
+                    // 3-layer parallax depth: occasional foreground large soft bokeh, crisp midrange, tiny far specks
+                    if hi_gfx && i % 16 == 0 && d > 0.80 {
+                        let br = r * 3.4;
+                        let ba = (0.065 + 0.035 * twinkle).clamp(0.02, 0.14);
+                        painter.circle_filled(pos, br, alpha(mix(Color32::from_rgb(205, 228, 255), accent, 0.28), ba));
+                        painter.circle_filled(pos, br * 0.55, alpha(Color32::from_rgb(235, 245, 255), ba * 0.85));
+                    } else {
+                        let a = (0.24 + d * 0.58) * (0.75 + twinkle * 0.25);
+                        if hi_gfx {
+                            painter.circle_filled(
+                                pos,
+                                r * 2.2,
+                                alpha(Color32::from_rgb(205, 228, 255), a * 0.16),
+                            );
+                        }
+                        painter.circle_filled(
+                            pos,
+                            r * 1.35,
+                            alpha(Color32::from_rgb(230, 242, 255), a * 0.34),
+                        );
+                        painter.circle_filled(pos, r * 0.72, alpha(Color32::WHITE, a));
+                    }
                 }
                 "snow_telegram" => {
                     let r = 1.1 + d * 2.1;
@@ -794,16 +808,20 @@ impl Studio {
             );
             painter.rect_filled(hi_rect, CornerRadius::same(2), alpha(tip_col, 0.95));
 
-            // 4. Faint neon mirror reflection downward below baseline
-            let ref_h = (h * 0.24).clamp(1.0, 9.0);
-            painter.rect_filled(
-                Rect::from_min_max(
-                    Pos2::new(bx, base_y + 1.5),
-                    Pos2::new(bx + bar_w, base_y + 1.5 + ref_h),
-                ),
-                CornerRadius::same(1),
-                alpha(bar_col, 0.16),
-            );
+            // 4. Smooth vertical gradient mirror reflection fading downward below baseline
+            let ref_h = (h * 0.30).clamp(1.5, 11.0);
+            let mut ref_mesh = egui::Mesh::default();
+            let top_ref = alpha(bar_col, 0.25 + val * 0.08);
+            let bot_ref = alpha(bar_col, 0.0);
+            let ry0 = base_y + 1.2;
+            let ry1 = ry0 + ref_h;
+            ref_mesh.colored_vertex(Pos2::new(bx, ry0), top_ref);
+            ref_mesh.colored_vertex(Pos2::new(bx + bar_w, ry0), top_ref);
+            ref_mesh.colored_vertex(Pos2::new(bx, ry1), bot_ref);
+            ref_mesh.colored_vertex(Pos2::new(bx + bar_w, ry1), bot_ref);
+            ref_mesh.add_triangle(0, 1, 2);
+            ref_mesh.add_triangle(2, 1, 3);
+            painter.add(ref_mesh);
 
             // 5. Floating glowing Peak-Hold cap
             if peak > 0.04 {
@@ -933,6 +951,18 @@ impl Studio {
             return;
         }
         if let Some(pos) = hover_pos {
+            // Do not pass clicks/hovers on the 3 pop-out camera window buttons down into the CMD grid
+            if self.last_grid_rect.is_positive() {
+                let (centers, mod_w, slot_y) = glass::popup_slot_centers(self.last_grid_rect);
+                let in_popup = (0..3).any(|i| {
+                    (pos.x - centers[i]).abs() <= mod_w * 0.5 + 2.2
+                        && pos.y >= 0.0
+                        && pos.y <= slot_y + 25.0
+                });
+                if in_popup {
+                    return;
+                }
+            }
             if let Some((cx, cy)) = self.cell_at(pos) {
                 let drag = primary_down && !primary_click;
                 pointer(
@@ -1031,13 +1061,16 @@ impl Studio {
             0.0
         };
 
+        let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+
         egui::CentralPanel::default()
             .frame(EguiFrame::new().fill(default_bg))
             .show(ui, |ui| {
                 let area = ui.available_rect_before_wrap();
                 let painter = ui.painter_at(area);
 
-                let pad = 6.0;
+                // Tight edge-to-edge fit with ZERO outer transparent border!
+                let pad = 2.0;
                 let avail_w = (area.width() - pad * 2.0).max(1.0);
                 let avail_h = (area.height() - pad * 2.0).max(1.0);
                 // Fit the stage first, so rounding the text columns never changes its ratio.
@@ -1054,17 +1087,37 @@ impl Studio {
                 self.last_grid_rect = grid_rect;
                 self.last_cell = Vec2::new(cell_w, cell_h);
 
+                let chassis = grid_rect.shrink(3.0);
+
                 let bg_mode = self.app.cfg["studio_bg"].as_u64().unwrap_or(0);
-                let shader = self.backdrop.as_ref().filter(|_| bg_mode != 0);
-                if let Some(fx) = shader {
-                    fx.paint(&painter, grid_rect, accent, elapsed, pulse + bass*0.35, stage::value(&self.app, "studio_light"));
-                }
+                let has_shader = {
+                    let shader = self.backdrop.as_ref().filter(|_| bg_mode != 0);
+                    if let Some(fx) = shader {
+                        fx.paint(&painter, area, grid_rect, accent, elapsed, pulse + bass*0.35, stage::value(&self.app, "studio_light"));
+                    }
+                    shader.is_some()
+                };
+
+                let menu_status_row = if self.app.menu != Menu::Closed && rows >= 30 {
+                    wave_top.saturating_sub(2)
+                } else {
+                    wave_top.saturating_sub(1)
+                };
                 if self.app.menu != Menu::Closed || self.app.show_help {
-                    let menu_rect = Rect::from_min_max(origin + Vec2::new(1.37*cell_w,1.55*cell_h),
-                        origin + Vec2::new(grid_w-1.37*cell_w,cell_h*(wave_top as f32-0.16)));
-                    glass::panel(&painter,menu_rect,default_bg,accent,cell_h*0.56);
+                    // Align left/right edges with Control Deck (`1.45 * cell_w`) and give symmetric top/bottom inner padding!
+                    let menu_bot = if self.app.show_help {
+                        cell_h * (wave_top as f32 - 0.18)
+                    } else {
+                        cell_h * (menu_status_row as f32 + 1.44)
+                    };
+                    let menu_rect = Rect::from_min_max(
+                        origin + Vec2::new(1.45 * cell_w, 1.56 * cell_h),
+                        Pos2::new(origin.x + grid_w - 1.45 * cell_w, origin.y + menu_bot),
+                    );
+                    glass::panel(&painter, menu_rect, default_bg, accent, cell_h * 0.62);
                 }
-                // Layer 2: Cell backgrounds from exact CMD Frame ──
+
+                // Layer 2: Original CMD Frame Cell backgrounds (restored 100%!) ──
                 for y in 0..rows {
                     let row_top = origin.y + y as f32 * cell_h;
                     let mut x = 0;
@@ -1087,10 +1140,32 @@ impl Studio {
                     }
                 }
 
-                // ── Layer 4: High-resolution 60 FPS GPU Particles (under crisp text!) ──
+                // ── Layer 3: Centered Song Title + 3 Motorized Pop-Out Camera Window Controls (—  —  —) ──
+                let (slot_centers, mod_w, _) = glass::popup_slot_centers(grid_rect);
+                let title_right_limit = slot_centers[0] - mod_w * 0.5 - 6.0;
                 let title_gap = if !self.app.lyrics_only || self.app.menu != Menu::Closed {
-                    Some(glass::title(&painter, grid_rect, &self.app, accent, elapsed, cell_h))
-                } else { None };
+                    Some(glass::title(
+                        &painter,
+                        grid_rect,
+                        &self.app,
+                        accent,
+                        elapsed,
+                        cell_h,
+                        title_right_limit,
+                    ))
+                } else {
+                    None
+                };
+
+                let mut top_gaps = Vec::with_capacity(4);
+                if let Some(tg) = title_gap {
+                    top_gaps.push(tg);
+                }
+                for &cx in &slot_centers {
+                    top_gaps.push((cx - mod_w * 0.5 - 1.4, cx + mod_w * 0.5 + 1.4));
+                }
+
+                // ── Layer 4: Chasing Neon Border & 3-Layer Bokeh GPU Particles ──
                 stage::lights(
                     &painter,
                     grid_rect,
@@ -1099,8 +1174,8 @@ impl Studio {
                     self.edge_time,
                     accent,
                     pulse,
-                    title_gap,
-                    shader.is_some(),
+                    &top_gaps,
+                    has_shader,
                 );
                 let mut dust = painter.with_clip_rect(grid_rect.shrink2(Vec2::new(5.,cell_h*1.26)));
                 dust.set_opacity(if self.app.menu == Menu::Closed { 0.56 } else { 0.18 });
@@ -1139,8 +1214,8 @@ impl Studio {
 
                 stage::controls(&painter, &frame, &self.app, origin, self.last_cell, accent);
 
-                // ── Layer 6: Exact CMD Foreground Glyphs + soft neon halo on bold lyrics ──
-                let font_size = (cell_h * 0.84).max(3.0);
+                // ── Layer 6: Original CMD Foreground Glyphs + soft neon halo on bold lyrics (restored 100%!) ──
+                let font_size = (cell_h * 0.80).min(cell_w * 1.56).max(3.0);
                 let mono = FontId::monospace(font_size);
                 let mut buf = [0u8; 4];
 
@@ -1161,7 +1236,17 @@ impl Studio {
                             continue;
                         }
                         let wide = x + 1 < cols && frame.cells[row_base + x + 1].0 == '\0';
-                        let cx = origin.x + (x as f32 + if wide { 1.0 } else { 0.5 }) * cell_w;
+                        // Keep menu scrollbar (`x == cols - 2`) tucked cleanly inside `menu_rect` (`1.45 * cell_w`)
+                        let sb_nudge = if self.app.menu != Menu::Closed
+                            && !self.app.show_help
+                            && x == cols.saturating_sub(2)
+                            && matches!(ch, '▲' | '▼' | '█' | '│')
+                        {
+                            -0.28 * cell_w
+                        } else {
+                            0.0
+                        };
+                        let cx = origin.x + (x as f32 + if wide { 1.0 } else { 0.5 }) * cell_w + sb_nudge;
                         let col = rgb(c);
                         let is_bold = c & BOLD_FLAG != 0;
                         let s = ch.encode_utf8(&mut buf);
@@ -1197,6 +1282,35 @@ impl Studio {
                     && self.app.song_modal == SongModal::None && rows >= 24 {
                     search::draw(ui, &mut self.app, grid_rect, self.last_cell, accent, default_bg, self.options);
                 }
+
+                // Draw the 3 motorized pop-out camera window buttons ON TOP of all stage/menu layers!
+                let (win_cmd, _, cam_hovered) = glass::popup_window_controls(
+                    &ctx,
+                    &painter,
+                    area,
+                    grid_rect,
+                    default_bg,
+                    accent,
+                    pulse,
+                    dt,
+                    maximized,
+                    &mut self.cam_lifts,
+                );
+                if let Some(cmd) = win_cmd {
+                    match cmd {
+                        glass::WindowCmd::Minimize => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+                        glass::WindowCmd::ToggleMaximize => {
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                        }
+                        glass::WindowCmd::Close => {
+                            self.app.quit = true;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                }
+                self.handle_frameless_chrome(&ctx, chassis, cell_h, slot_centers[0] - mod_w, cam_hovered, maximized);
             });
 
         if self.options {
@@ -1207,6 +1321,85 @@ impl Studio {
         }
         let period = Duration::from_secs_f64(1.0 / stage::fps(&self.app) as f64);
         ctx.request_repaint_after(period.saturating_sub(self.last_frame.elapsed()));
+    }
+
+    /// Drag top border to move window, double-click top border to maximize/restore, and drag 8 edges/corners to resize.
+    fn handle_frameless_chrome(
+        &mut self,
+        ctx: &egui::Context,
+        chassis: Rect,
+        cell_h: f32,
+        popup_left: f32,
+        cam_hovered: bool,
+        maximized: bool,
+    ) {
+        if cam_hovered || self.options || !chassis.is_positive() {
+            return;
+        }
+        let (pos, pressed, clicked) = ctx.input(|i| {
+            (
+                i.pointer.hover_pos().or(i.pointer.interact_pos()),
+                i.pointer.primary_pressed(),
+                i.pointer.primary_clicked(),
+            )
+        });
+        let Some(p) = pos else { return };
+
+        // 1. 8-way perimeter resize (when not maximized)
+        if !maximized {
+            let grab = 5.5;
+            let outer = chassis.expand(grab);
+            if outer.contains(p) {
+                let near_l = (p.x - chassis.left()).abs() <= grab;
+                let near_r = (p.x - chassis.right()).abs() <= grab;
+                let near_b = (p.y - chassis.bottom()).abs() <= grab;
+                let near_t = (p.y - chassis.top()).abs() <= grab
+                    && (p.x < chassis.left() + 20.0 || p.x > chassis.right() - 12.0);
+
+                use egui::{CursorIcon, ResizeDirection};
+                let resize = match (near_l, near_r, near_t, near_b) {
+                    (true, _, true, _) => Some((ResizeDirection::NorthWest, CursorIcon::ResizeNwSe)),
+                    (_, true, true, _) => Some((ResizeDirection::NorthEast, CursorIcon::ResizeNeSw)),
+                    (true, _, _, true) => Some((ResizeDirection::SouthWest, CursorIcon::ResizeNeSw)),
+                    (_, true, _, true) => Some((ResizeDirection::SouthEast, CursorIcon::ResizeNwSe)),
+                    (true, _, _, _) => Some((ResizeDirection::West, CursorIcon::ResizeHorizontal)),
+                    (_, true, _, _) => Some((ResizeDirection::East, CursorIcon::ResizeHorizontal)),
+                    (_, _, _, true) => Some((ResizeDirection::South, CursorIcon::ResizeVertical)),
+                    (_, _, true, _) => Some((ResizeDirection::North, CursorIcon::ResizeVertical)),
+                    _ => None,
+                };
+                if let Some((dir, icon)) = resize {
+                    ctx.set_cursor_icon(icon);
+                    if pressed {
+                        ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
+                    }
+                    return;
+                }
+            }
+        }
+
+        // 2. Top border / song-title zone: drag to move window, double-click to maximize/restore
+        let drag_band = Rect::from_min_max(
+            Pos2::new(chassis.left() + 20.0, chassis.top() - 3.0),
+            Pos2::new(popup_left.max(chassis.left() + 36.0), chassis.top() + (cell_h * 1.4).max(18.0)),
+        );
+        if drag_band.contains(p) {
+            if clicked {
+                let now = Instant::now();
+                if self
+                    .last_top_click
+                    .is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(320))
+                {
+                    self.last_top_click = None;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maximized));
+                    return;
+                }
+                self.last_top_click = Some(now);
+            }
+            if pressed {
+                ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+            }
+        }
     }
 }
 
@@ -1294,6 +1487,7 @@ fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Music Studio Glass")
+            .with_decorations(false)
             .with_inner_size(initial_size)
             .with_min_inner_size([320.0, 260.0]),
         renderer: eframe::Renderer::Glow,
@@ -1657,4 +1851,68 @@ fn glass_config_is_separate() {
     app.save();
     assert!((App::new(dir).num("volume")-0.62).abs()<0.001);
     assert_eq!(std::fs::read_to_string(old).unwrap(),data);
+}
+
+#[test]
+fn popup_camera_window_buttons_slide_individually() {
+    let ctx = egui::Context::default();
+    let mut s = Studio::new(&ctx, App::new(env::temp_dir().join("studio-popup-cam-test")));
+    s.app.cfg["window_aspect"] = "9:16".into();
+    s.app.cfg["menu_sfx"] = false.into();
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(405., 720.));
+
+    // Initial pass to establish grid_rect and verify all 3 camera modules start fully retracted
+    let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| s.render(ui));
+    assert_eq!(s.cam_lifts, [0.0, 0.0, 0.0]);
+
+    let (centers, _, slot_y) = glass::popup_slot_centers(s.last_grid_rect);
+    let hover_close = Pos2::new(centers[2], slot_y);
+
+    // Hover ONLY the 3rd LED dash (Close) -> only module #2 slides up out of the top border!
+    std::thread::sleep(Duration::from_millis(25));
+    let _ = ctx.run_ui(egui::RawInput {
+        screen_rect: Some(screen),
+        events: vec![Event::PointerMoved(hover_close)],
+        ..Default::default()
+    }, |ui| s.render(ui));
+    assert_eq!(s.cam_lifts[0], 0.0);
+    assert_eq!(s.cam_lifts[1], 0.0);
+    assert!(s.cam_lifts[2] > 0.0);
+
+    // Moving pointer down into the stage retracts module #2 back into the slot
+    std::thread::sleep(Duration::from_millis(30));
+    let _ = ctx.run_ui(egui::RawInput {
+        screen_rect: Some(screen),
+        events: vec![Event::PointerMoved(s.last_grid_rect.center())],
+        ..Default::default()
+    }, |ui| s.render(ui));
+    assert!(s.cam_lifts[2] < 1.0);
+}
+
+#[test]
+fn playback_across_full_song_timeline_never_panics() {
+    let dir = env::temp_dir().join(format!("studio-playback-sweep-{}", std::process::id()));
+    let _ = fs::create_dir_all(&dir);
+    fs::write(
+        dir.join("song.lrc"),
+        "[00:00.00]Một hai ba bốn năm sáu bảy tám chín mười\n[00:04.00]Câu tiếp theo dài hơn để chạm sát mép phải khuông nhạc",
+    )
+    .unwrap();
+    let ctx = egui::Context::default();
+    let mut s = Studio::new(&ctx, App::new(dir.clone()));
+    s.app.lines = music::library::lyrics(&dir.join("song.mp3"), &dir);
+    s.app.score = music::library::Score::from_lyrics(&s.app.lines);
+    s.app.cfg["staff_on"] = true.into();
+    s.app.cfg["staff_rows"] = 4.into();
+    s.app.cfg["window_aspect"] = "9:16".into();
+    s.app.menu = Menu::Closed;
+    for step in 0..=160 {
+        s.app.pos = step as f32 * 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(405., 720.))),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| s.render(ui));
+        assert!(!out.shapes.is_empty());
+    }
 }

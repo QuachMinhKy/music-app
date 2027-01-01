@@ -109,7 +109,7 @@ impl Layout {
             l.first += 4;
             l.visible = l.visible.saturating_sub(4).max(1);
         }
-        if a.aspect() < 1. && a.menu == Menu::Closed && a.staff_visible() && h >= 36 {
+        if a.aspect() < 1. && a.menu == Menu::Closed && h >= 36 {
             // The top 60% includes the title. Keep controls clear of the spectrum.
             l.status = (h * 3 + 2) / 5;
             l.wave_top = l.status + 1;
@@ -119,11 +119,11 @@ impl Layout {
             l.vol = Some(h - 4);
             return l;
         }
-        // When displaying multiple/tall musical staffs, shrink the equalizer & footer to give the staff maximum room
+        // When displaying multiple/tall musical staffs, keep at least 2 wave rows on tall windows so spectrum stays prominent
         if a.menu == Menu::Closed && a.staff_visible() && h >= 24 && a.staff_rows() >= 2 {
             let need_tight = a.staff_rows() >= 3 || a.staff_size() == 0;
             if need_tight {
-                l.wave_rows = 1;
+                l.wave_rows = if h >= 34 { 2 } else { 1 };
                 l.top = h - 6;
                 l.bar = h - 4;
                 l.wave_top = l.top - l.wave_rows;
@@ -143,11 +143,17 @@ impl Layout {
                 } else {
                     3
                 }
+            } else if h >= 44 {
+                3
             } else {
                 2
             };
             let wave_top = top - wave_rows;
-            let status = wave_top - 1;
+            let status = if menu != Menu::Closed && h >= 30 {
+                wave_top - 2
+            } else {
+                wave_top - 1
+            };
             let first = 4;
             let (end, preview_y) = if matches!(menu, Menu::Effects | Menu::Themes) && status >= 15 {
                 (status - 6, Some(status - 5))
@@ -229,8 +235,8 @@ fn note_lift(t: f32, i: usize, mid: usize) -> usize {
 }
 pub fn slots(w: usize) -> [usize; 5] {
     let mut slots =
-        [0.16, 0.34, 0.52, 0.70, 0.88].map(|p| ((w - 2) as f64 * p).round_ties_even() as usize);
-    for (slot, min) in slots.iter_mut().zip([4, 10, 16, 22, 26]) {
+        [0.14, 0.32, 0.50, 0.68, 0.86].map(|p| ((w.saturating_sub(1)) as f64 * p).round() as usize);
+    for (slot, min) in slots.iter_mut().zip([4, 10, 15, 21, 26]) {
         *slot = (*slot).max(min)
     }
     slots
@@ -314,6 +320,9 @@ pub fn pointer(
                 } else if (8..w - 7).contains(&x) {
                     a.action(Action::Volume((x - 8) as f32 / (w - 16).max(1) as f32));
                 }
+            } else if l.vol.is_none() && y == l.top && w >= 24 && (10..=w - 10).contains(&x) {
+                let span = (w - 20).max(1) as f32;
+                a.action(Action::Volume((x - 10) as f32 / span));
             }
         }
         return;
@@ -391,6 +400,9 @@ pub fn pointer(
         a.action(Action::Copy)
     } else if y == l.top && x.abs_diff(w - 4) <= 1 {
         a.action(Action::Like)
+    } else if l.vol.is_none() && y == l.top && w >= 24 && (10..=w - 10).contains(&x) {
+        let span = (w - 20).max(1) as f32;
+        a.action(Action::Volume((x - 10) as f32 / span))
     } else if y == l.bar && (9..w - 9).contains(&x) {
         a.action(Action::Seek(
             a.song().map_or(0., |s| s.length) * (x - 9) as f32 / (w - 19) as f32,
@@ -1801,16 +1813,18 @@ impl Frame {
             } else {
                 0x2e9154
             };
+            let has_scroll = items.len() > count;
+            let pad_r = usize::from(has_scroll);
             if cur {
-                self.panel(y, 2, w - 5, 0x0a2a18);
+                self.panel(y, 2, w - 4 - pad_r, 0x0a2a18);
             }
             let mark_w = mark.width();
             let mut label = clip(
                 &format!("{} {label}", if cur { '►' } else { ' ' }),
-                w.saturating_sub(6 + mark_w + if is_song { 6 } else { 0 }),
+                w.saturating_sub(5 + pad_r + mark_w + if is_song { 6 } else { 0 }),
             );
             label.push_str(
-                &" ".repeat((w.saturating_sub(5 + mark_w)).saturating_sub(label.width())),
+                &" ".repeat((w.saturating_sub(4 + pad_r + mark_w)).saturating_sub(label.width())),
             );
             self.text(2, y, &(label + &mark), color);
             if is_song {
@@ -1819,7 +1833,7 @@ impl Frame {
             if song_liked && w >= 10 {
                 self.put(w - 5, y, '♥', B | 0xff506e);
             }
-            if items.len() > count {
+            if has_scroll {
                 let last = items.len() - count;
                 let thumb = (((count - 1) * start) as f32 / last as f32).round_ties_even() as usize;
                 self.put(
@@ -1992,7 +2006,7 @@ impl Frame {
             if l.status >= 6 {
                 self.center(
                     l.status - if l.status >= 9 { 2 } else { 1 },
-                    &clip(&desc, w - 2),
+                    &clip(&desc, w.saturating_sub(6)),
                     HL,
                 );
             }
@@ -2008,7 +2022,7 @@ impl Frame {
                             Menu::Effects => "↑/↓ Xem thử · ←/→ Đổi nhóm · Enter Chọn · Esc Hủy",
                             _ => "↑/↓ Xem thử trực tiếp · Enter Áp dụng · Esc Quay lại",
                         },
-                        w - 2,
+                        w.saturating_sub(6),
                     ),
                     MINT,
                 )
@@ -2045,17 +2059,20 @@ impl Frame {
             );
         }
         if a.hover
-            .is_some_and(|(px, py)| px > 0 && px < w - 1 && py == l.status)
+            .is_some_and(|(px, py)| px >= 2 && px < w - 2 && py == l.status)
         {
-            self.text(1, l.status, &" ".repeat(w - 2), HL);
+            self.text(2, l.status, &" ".repeat(w.saturating_sub(4)), HL);
             self.center(
                 l.status,
-                match a.menu {
-                    Menu::Closed => "► Click để mở Menu cài đặt & chọn bài ◄",
-                    Menu::Home if a.audio.sink.is_some() => "► Đóng Menu ◄",
-                    Menu::Home => "► Chọn bài hát bên dưới để phát ◄",
-                    _ => "► Quay lại Menu chính ◄",
-                },
+                &clip(
+                    match a.menu {
+                        Menu::Closed => "► Click để mở Menu cài đặt & chọn bài ◄",
+                        Menu::Home if a.audio.sink.is_some() => "► Đóng Menu ◄",
+                        Menu::Home => "► Chọn bài hát bên dưới để phát ◄",
+                        _ => "► Quay lại Menu chính ◄",
+                    },
+                    w.saturating_sub(4),
+                ),
                 HL,
             )
         }

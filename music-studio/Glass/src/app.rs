@@ -481,11 +481,13 @@ impl App {
     }
     pub fn window_dims(&self) -> (u16, u16) {
         let (_, h, _) = WINDOW_SIZES[self.window_size_idx()];
-        // Portrait needs more rows to keep room for menu labels and playback controls.
-        let rows = if self.aspect() < 1. {
-            [36, 38, 40, 43, 46][self.window_size_idx()]
-        } else { h };
-        ((rows as f32 * 2. * self.aspect()).round() as u16, rows)
+        // Portrait uses a balanced finer grid so all 23 menu rows and Vietnamese labels fit cleanly without truncation.
+        if self.aspect() < 1. {
+            let rows = [41, 43, 45, 47, 49][self.window_size_idx()];
+            let cols = (rows as f32 * 2.17 * self.aspect()).round() as u16;
+            return (cols, rows);
+        }
+        ((h as f32 * 2. * self.aspect()).round() as u16, h)
     }
     pub fn window_label(&self) -> String {
         let (w, h) = self.window_dims();

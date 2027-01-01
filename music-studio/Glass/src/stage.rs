@@ -312,80 +312,179 @@ pub fn controls(p: &Painter, frame: &Frame, a: &App, origin: Pos2, cell: Vec2, a
     let Some((bar, play, volume)) = frame.controls else { return };
     let center = |x: usize, y: usize| origin + vec2((x as f32 + 0.5)*cell.x, (y as f32 + 0.5)*cell.y);
     let ink = neon(accent);
-    let light = mix(accent, Color32::WHITE, 0.57);
+    let light = mix(accent, Color32::WHITE, 0.62);
     let dark = background(a);
     let h = cell.y;
     let tools = frame.tools_row;
     let right = frame.w - 4;
-    let deck = Rect::from_min_max(origin+vec2(cell.x*1.55, h*(tools as f32-0.07)),
-        origin+vec2(cell.x*(frame.w as f32-1.55),h*(frame.h as f32-0.61)));
-    glass::panel(p,deck,dark,accent,h*0.66);
-    let text = |pos, align, value:String| {
-        p.text(pos,align,value,FontId::new(h*0.61, FontFamily::Name("Inter SemiBold".into())),light);
+    let pulse = if a.playing() && a.reactive() { a.pulse().clamp(0.0, 1.0) } else { 0.0 };
+
+    // When dedicated volume row is absent (e.g. Menu open in 9:16), give breathing room below Spectrum
+    let deck_top_row = if volume.is_some() { tools as f32 - 0.04 } else { tools as f32 + 0.14 };
+    let deck = Rect::from_min_max(
+        origin + vec2(cell.x * 1.45, h * deck_top_row),
+        origin + vec2(cell.x * (frame.w as f32 - 1.45), h * (frame.h as f32 - 0.58)),
+    );
+    glass::panel(p, deck, dark, accent, h * 0.68);
+
+    let text = |pos, align, value: String| {
+        p.text(pos, align, value, FontId::new(h * 0.58, FontFamily::Name("Inter SemiBold".into())), light);
     };
-    let button = |x,y,paths,active| {
-        let over = a.hover.is_some_and(|(cx,cy)| cy == y && cx.abs_diff(x) <= if y == tools { 1 } else { 3 });
-        let at = center(x,y);
-        let k = if over && p.ctx().input(|i| i.pointer.primary_down()) {0.84} else if over {1.08} else {0.92};
-        if over { p.circle_filled(at,h*0.59,alpha(accent,0.13)); }
-        if active { p.circle_filled(at+vec2(0.,h*0.49),h*0.063,ink); }
-        glass::icon(p,paths,at,h*k*0.83,if active { ink } else { light },false);
+    let button = |at: Pos2, over: bool, paths, active: bool, fill_when_active: bool| {
+        let down = over && p.ctx().input(|i| i.pointer.primary_down());
+        let k = if down { 0.84 } else if over { 1.08 } else { 0.92 };
+        if over {
+            p.circle_filled(at, h * 0.60, alpha(ink, 0.16));
+        }
+        if active && fill_when_active {
+            p.circle_filled(at, h * 0.52, alpha(ink, 0.14));
+        } else if active {
+            p.circle_filled(at + vec2(0., h * 0.49), h * 0.068, ink);
+        }
+        glass::icon(
+            p,
+            paths,
+            at,
+            h * k * 0.83,
+            if active { ink } else { light },
+            active && fill_when_active,
+        );
     };
-    button(3,tools,icons::SHARE_2,false);
-    button(right,tools,icons::HEART,a.liked());
-    let track = |y, left, right, fraction: f32, scale: f32| {
-        let from = center(left, y);
-        let to = center(right, y);
+
+    let tools_y = if volume.is_some() {
+        center(3, tools).y
+    } else {
+        origin.y + (tools as f32 + 0.72) * h
+    };
+    let over_share = a.hover.is_some_and(|(cx, cy)| cy == tools && cx.abs_diff(3) <= 1);
+    let over_heart = a.hover.is_some_and(|(cx, cy)| cy == tools && cx.abs_diff(right) <= 1);
+    button(pos2(center(3, tools).x, tools_y), over_share, icons::SHARE_2, false, false);
+    button(pos2(center(right, tools).x, tools_y), over_heart, icons::HEART, a.liked(), true);
+
+    let track = |y_px: f32, row_idx: usize, left: usize, right: usize, fraction: f32, scale: f32| {
+        let from = pos2(center(left, row_idx).x, y_px);
+        let to = pos2(center(right, row_idx).x, y_px);
         let head = from.lerp(to, fraction.clamp(0., 1.));
-        let hover = a.hover.is_some_and(|(x, row)| row == y && (left..=right).contains(&x));
-        let h = cell.y * scale;
+        let hover = a.hover.is_some_and(|(x, row)| row == row_idx && (left..=right).contains(&x));
+        let th = cell.y * scale;
         let line = |end, width, color| {
             p.line_segment([from, end], Stroke::new(width, color));
         };
-        line(to, (h * 0.085).max(1.), alpha(accent, 0.34));
+        line(to, (th * 0.09).max(1.2), alpha(accent, 0.30));
         if head.x > from.x {
-            for (width, opacity) in [(0.46, 0.06), (0.30, 0.16), (0.15, 1.)] {
-                line(head, h * width, alpha(ink, opacity));
+            for (width, opacity) in [(0.48, 0.07), (0.30, 0.18), (0.15, 0.98)] {
+                line(head, th * width, alpha(ink, opacity));
             }
-            line(head, h * 0.055, light);
+            line(head, th * 0.055, mix(light, Color32::WHITE, 0.5));
         }
-        let r = h * if hover { 0.245 } else { 0.19 };
-        p.circle_filled(head, r * 1.95, alpha(ink, 0.15));
+        let r = th * if hover { 0.245 } else { 0.185 };
+        p.circle_filled(head, r * 2.05, alpha(ink, 0.18));
         p.circle_filled(head, r * 1.32, ink);
-        p.circle_filled(head, r, light);
+        p.circle_filled(head, r * 0.92, Color32::WHITE);
     };
+
+    // Compact inline volume bar on tools_row whenever dedicated volume row is absent (eliminates dead gap in 9:16 Menu!)
+    if volume.is_none() && frame.w >= 24 {
+        let v_start = 10usize;
+        let v_end = frame.w - 10;
+        let vol = a.num("volume").clamp(0., 1.);
+        glass::icon(
+            p,
+            if vol > 0. { icons::VOLUME_2 } else { icons::VOLUME_X },
+            pos2(center(7, tools).x, tools_y),
+            h * 0.68,
+            alpha(light, 0.88),
+            false,
+        );
+        track(tools_y, tools, v_start, v_end, vol, 0.66);
+    }
+
     let duration = a.song().map_or(0., |s| s.length);
-    text(center(3,bar),Align2::LEFT_CENTER,music::view::clock(a.pos));
-    text(center(right,bar),Align2::RIGHT_CENTER,music::view::clock(duration));
-    if let Some((x,y)) = a.hover {
-        if y == bar && (9..frame.w-9).contains(&x) && duration > 0. {
-            let t = duration*(x-9) as f32/(frame.w-19) as f32;
-            let at = center(x,y) - vec2(0.,h*0.86);
-            p.rect_filled(Rect::from_center_size(at,vec2(h*2.7,h*0.93)),255,accent);
-            p.text(at,Align2::CENTER_CENTER,music::view::clock(t),FontId::proportional(h*0.6),dark);
+    let bar_y = center(3, bar).y;
+    text(pos2(center(3, bar).x, bar_y), Align2::LEFT_CENTER, music::view::clock(a.pos));
+    text(pos2(center(right, bar).x, bar_y), Align2::RIGHT_CENTER, music::view::clock(duration));
+    if let Some((x, y)) = a.hover {
+        if y == bar && (9..frame.w - 9).contains(&x) && duration > 0. {
+            let t = duration * (x - 9) as f32 / (frame.w - 19).max(1) as f32;
+            let at = pos2(center(x, y).x, bar_y - h * 0.92);
+            let pill = Rect::from_center_size(at, vec2(h * 2.85, h * 0.96));
+            glass::panel(p, pill, dark, accent, h * 0.45);
+            p.text(
+                at,
+                Align2::CENTER_CENTER,
+                music::view::clock(t),
+                FontId::new(h * 0.56, FontFamily::Name("Inter SemiBold".into())),
+                mix(light, Color32::WHITE, 0.65),
+            );
         }
     }
-    track(bar, 9, frame.w - 10, a.pos / duration.max(0.01), 1.);
-    if let Some((y, start, end)) = volume {
-        glass::icon(p,if a.num("volume") > 0. {icons::VOLUME_2} else {icons::VOLUME_X},center(4,y),h*0.78,light,false);
-        text(center(right,y),Align2::RIGHT_CENTER,format!("{:.0}%",100.*a.num("volume")));
-        track(y, start, end, a.num("volume"), 0.74);
+    track(bar_y, bar, 9, frame.w - 10, a.pos / duration.max(0.01), 1.);
+
+    if let Some((vy, start, end)) = volume {
+        let vol_y = center(4, vy).y;
+        glass::icon(
+            p,
+            if a.num("volume") > 0. { icons::VOLUME_2 } else { icons::VOLUME_X },
+            pos2(center(4, vy).x, vol_y),
+            h * 0.76,
+            light,
+            false,
+        );
+        text(pos2(center(right, vy).x, vol_y), Align2::RIGHT_CENTER, format!("{:.0}%", 100. * a.num("volume")));
+        track(vol_y, vy, start, end, a.num("volume"), 0.74);
     }
+
+    // Exact 50.0% symmetric transport row
     let y = frame.h - 2;
-    let at = center(play, y);
+    let row_y = center(play, y).y;
+    let [shuffle, prev, _, next, repeat] = music::view::slots(frame.w);
+    let sym_x = |frac: f32| origin.x + (frame.w as f32 * frac) * cell.x;
+
+    button(
+        pos2(sym_x(0.15), row_y),
+        a.hover.is_some_and(|(cx, cy)| cy == y && cx.abs_diff(shuffle) <= 3),
+        icons::SHUFFLE,
+        a.on("shuffle"),
+        false,
+    );
+    button(
+        pos2(sym_x(0.325), row_y),
+        a.hover.is_some_and(|(cx, cy)| cy == y && cx.abs_diff(prev) <= 3),
+        icons::SKIP_BACK,
+        false,
+        false,
+    );
+    button(
+        pos2(sym_x(0.675), row_y),
+        a.hover.is_some_and(|(cx, cy)| cy == y && cx.abs_diff(next) <= 3),
+        icons::SKIP_FORWARD,
+        false,
+        false,
+    );
+    button(
+        pos2(sym_x(0.85), row_y),
+        a.hover.is_some_and(|(cx, cy)| cy == y && cx.abs_diff(repeat) <= 3),
+        if a.cfg["repeat"] == 2 { icons::REPEAT_1 } else { icons::REPEAT },
+        a.cfg["repeat"] != 0,
+        false,
+    );
+
+    let at = pos2(sym_x(0.50), row_y);
     let hover = a.hover.is_some_and(|(x, row)| row == y && x.abs_diff(play) <= 3);
-    let [shuffle,prev,_,next,repeat] = music::view::slots(frame.w);
-    button(shuffle,y,icons::SHUFFLE,a.on("shuffle"));
-    button(prev,y,icons::SKIP_BACK,false);
-    button(next,y,icons::SKIP_FORWARD,false);
-    button(repeat,y,if a.cfg["repeat"] == 2 {icons::REPEAT_1} else {icons::REPEAT},a.cfg["repeat"] != 0);
-    let r = h * if hover && p.ctx().input(|i| i.pointer.primary_down()) {0.61} else if hover {0.79} else {0.71};
-    for (scale,opacity) in [(1.45,0.07),(1.23,0.16),(1.09,0.32)] {
-        p.circle_filled(at,r*scale,alpha(ink,opacity));
+    let r = h * if hover && p.ctx().input(|i| i.pointer.primary_down()) {
+        0.61
+    } else if hover {
+        0.79
+    } else {
+        0.71
+    };
+    let breath = if a.playing() { 1.0 + pulse * 0.18 } else { 1.0 };
+    for (scale, opacity) in [(1.52 * breath, 0.08 + pulse * 0.05), (1.26 * breath, 0.17), (1.10, 0.34)] {
+        p.circle_filled(at, r * scale, alpha(ink, opacity));
     }
-    p.circle_filled(at,r,if hover {light} else {accent});
-    p.circle_stroke(at,r,Stroke::new(1.,alpha(light,0.78)));
-    glass::icon(p,if a.playing(){icons::PAUSE}else{icons::PLAY},at,r*1.15,dark,true);
+    p.circle_filled(at, r, if hover { mix(ink, Color32::WHITE, 0.45) } else { accent });
+    p.circle_stroke(at, r, Stroke::new(1.1, alpha(Color32::WHITE, 0.62)));
+    glass::icon(p, if a.playing() { icons::PAUSE } else { icons::PLAY }, at, r * 1.14, dark, true);
 }
 
 // Position is measured in turns around the rounded perimeter.
@@ -417,7 +516,7 @@ pub fn lights(
     edge_time: f32,
     c: Color32,
     beat: f32,
-    title_gap: Option<(f32, f32)>,
+    top_gaps: &[(f32, f32)],
     shader: bool,
 ) {
     let mode = a.cfg["studio_bg"].as_u64().unwrap_or(0);
@@ -509,7 +608,7 @@ pub fn lights(
                 (to - dir*corner + (inward-n)*corner, n, straight + arc*f)
             };
             let u = dist/length;
-            if edge_idx == 0 && title_gap.is_some_and(|(l,r)| (l..=r).contains(&point.x)) {
+            if edge_idx == 0 && top_gaps.iter().any(|&(l, r)| (l..=r).contains(&point.x)) {
                 previous = None;
                 continue;
             }
@@ -928,24 +1027,60 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
         }
     }
     let font_size = layout.size;
+    let pulse = if a.playing() && a.reactive() { a.pulse().clamp(0.0, 1.0) } else { 0.0 };
+    let hi_gfx = quality(a) > 0;
+
     for j in 0..rows {
         let top = r.top() + row * j as f32;
         let middle = top + portrait.as_ref().map_or(row * 0.48, |v| v.middle);
         let half = gap * (lines - 1) as f32 * 0.5;
+        let Some(&end) = layout.starts.get(page + j + 1) else {
+            // Draw empty vignette staff lines if fewer notes than rows
+            for k in 0..lines {
+                let y = middle - half + gap * k as f32;
+                draw_vignette_staff_line(&p, r.left(), r.right(), y, base, None);
+            }
+            let clef_color = mix(base, Color32::WHITE, 0.35);
+            draw_treble_clef(&p, r.left() + clef_w * 0.48, middle, gap, clef_color);
+            continue;
+        };
+        let start = layout.starts[page + j];
+
+        // Find active note horizontal spotlight position on this staff row (if any)
+        let mut scan_x = r.left() + clef_w;
+        if portrait.is_some() {
+            scan_x += (note_area_w - layout.widths[start..end].iter().sum::<f32>()).max(0.) * 0.5;
+        }
+        let mut active_spot = None;
+        for index in start..end {
+            let w = layout.widths[index];
+            let n = &notes[index];
+            if now >= n.at && now < n.end {
+                let spot_col = neon(lyric_color(a, c, now.min(n.end), index as f32));
+                active_spot = Some((scan_x + w * 0.5, spot_col));
+            }
+            scan_x += w;
+        }
+
+        // 5 vignette staff lines + active playhead spotlight glow
         for k in 0..lines {
             let y = middle - half + gap * k as f32;
-            p.line_segment(
-                [pos2(r.left(), y), pos2(r.right(), y)],
-                Stroke::new(1., alpha(base, 0.41)),
+            draw_vignette_staff_line(&p, r.left(), r.right(), y, base, active_spot);
+        }
+
+        // Vẽ khóa Sol vector ở đầu mỗi khuôn nhạc + hào quang nhẹ theo nhịp
+        let clef_cx = r.left() + clef_w * 0.48;
+        let clef_color = mix(base, Color32::WHITE, 0.38);
+        if hi_gfx {
+            p.circle_filled(
+                pos2(clef_cx, middle),
+                gap * (1.8 + pulse * 0.35),
+                alpha(neon(base), 0.08 + pulse * 0.05),
             );
         }
-        // Vẽ khóa Sol vector ở đầu mỗi khuôn nhạc
-        let clef_color = mix(base, Color32::WHITE, 0.35);
-        draw_treble_clef(&p, r.left() + clef_w * 0.48, middle, gap, clef_color);
+        draw_treble_clef(&p, clef_cx, middle, gap, clef_color);
 
         let mut left = r.left() + clef_w;
-        let Some(&end) = layout.starts.get(page + j + 1) else { continue };
-        let start = layout.starts[page + j];
         if portrait.is_some() {
             left += (note_area_w - layout.widths[start..end].iter().sum::<f32>()).max(0.) * 0.5;
         }
@@ -958,7 +1093,7 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
                 let bx = x - width * 0.5;
                 p.line_segment(
                     [pos2(bx, middle - half), pos2(bx, middle + half)],
-                    Stroke::new(1., muted),
+                    Stroke::new(1., alpha(muted, 0.45)),
                 );
             }
             let base_y = middle
@@ -975,7 +1110,7 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             let on = now >= n.at && now < n.end;
             let word_col = lyric_color(a, c, now.min(n.end), index as f32);
             let color = if on {
-                word_col
+                mix(word_col, Color32::WHITE, 0.35)
             } else if now >= n.end {
                 muted
             } else {
@@ -983,8 +1118,19 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             };
             let pos = pos2(x, y);
             if on {
-                for q in [2.6, 1.7] {
-                    p.circle_filled(pos, rad * q, alpha(word_col, 0.18 * bounce.clamp(0.4, 1.2)));
+                // Expanding Note Ripple Ring on beat hit + soft ambient note halo
+                let ripple_u = ((now - n.at) / 0.42).clamp(0.0, 1.0);
+                if hi_gfx && ripple_u < 1.0 {
+                    let rip_r = rad * (1.25 + ripple_u * 2.45);
+                    let rip_a = (1.0 - ripple_u).powf(1.35) * 0.72;
+                    p.circle_stroke(
+                        pos,
+                        rip_r,
+                        Stroke::new((1.45 - ripple_u * 0.6).max(0.8), alpha(neon(word_col), rip_a)),
+                    );
+                }
+                for (q, op) in [(2.65, 0.14), (1.65, 0.26)] {
+                    p.circle_filled(pos, rad * q, alpha(word_col, op * bounce.clamp(0.45, 1.2)));
                 }
             }
             draw_musical_note(&p, pos, rad, gap, dur, color, n.alter);
@@ -992,6 +1138,7 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
                 Some(v) => top + v.text_y(y - top + rad, v.middle + half, layout.ascent, bounce),
                 None => top + row * 0.83 - (bounce * font_size * 0.34).min(row * 0.45),
             };
+            // Clean crisp lyric label (NO moving sparkle dot on lyric characters!)
             label(
                 &p,
                 &family,
@@ -1004,6 +1151,61 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             );
         }
     }
+}
+
+/// Draw a single staff line with soft vignette ends and an optional neon playhead spotlight under the active note.
+fn draw_vignette_staff_line(
+    p: &Painter,
+    left: f32,
+    right: f32,
+    y: f32,
+    base: Color32,
+    spotlight: Option<(f32, Color32)>,
+) {
+    let w = (right - left).max(1.0);
+    if w < 12.0 {
+        p.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.0, alpha(base, 0.38)));
+        return;
+    }
+    let mut stops: Vec<(f32, Color32)> = Vec::with_capacity(8);
+    let edge_fade = (w * 0.09).clamp(8.0, 32.0);
+    let line_col = alpha(base, 0.38);
+    let end_col = alpha(base, 0.04);
+
+    stops.push((left, end_col));
+    stops.push((left + edge_fade, line_col));
+
+    let inner_l = left + edge_fade;
+    let inner_r = right - edge_fade;
+    if inner_r > inner_l + 6.0 {
+        if let Some((sx, scol)) = spotlight {
+            let half_spot = (w * 0.085).clamp(18.0, 46.0);
+            let s0 = (sx - half_spot).max(inner_l + 0.5);
+            let s2 = (sx + half_spot).min(inner_r - 0.5);
+            if s2 > s0 + 2.0 {
+                let s1 = sx.max(s0 + 0.5).min(s2 - 0.5);
+                stops.push((s0, line_col));
+                stops.push((s1, alpha(mix(scol, Color32::WHITE, 0.35), 0.84)));
+                stops.push((s2, line_col));
+            }
+        }
+    }
+
+    stops.push((right - edge_fade, line_col));
+    stops.push((right, end_col));
+
+    let mut mesh = egui::Mesh::default();
+    let half_h = 0.55;
+    for (i, &(x, col)) in stops.iter().enumerate() {
+        mesh.colored_vertex(pos2(x, y - half_h), col);
+        mesh.colored_vertex(pos2(x, y + half_h), col);
+        if i > 0 {
+            let b = ((i - 1) * 2) as u32;
+            mesh.add_triangle(b, b + 1, b + 2);
+            mesh.add_triangle(b + 1, b + 3, b + 2);
+        }
+    }
+    p.add(mesh);
 }
 #[test]
 fn typed_bounce_survives_restart() {
