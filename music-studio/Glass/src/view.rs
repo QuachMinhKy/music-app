@@ -21,6 +21,7 @@ pub type Cell = (char, u32);
 pub struct Frame {
     // Seek row, play column and optional volume track (row, start, end).
     pub tools_row: usize,
+    pub selected_row: Option<usize>,
     pub controls: Option<(usize, usize, Option<(usize, usize, usize)>)>,
     pub w: usize,
     pub h: usize,
@@ -1816,6 +1817,7 @@ impl Frame {
             let has_scroll = items.len() > count;
             let pad_r = usize::from(has_scroll);
             if cur {
+                self.selected_row = Some(y);
                 self.panel(y, 2, w - 4 - pad_r, 0x0a2a18);
             }
             let mark_w = mark.width();
@@ -2387,6 +2389,7 @@ impl Frame {
     fn draw_inner(a: &App, w: usize, h: usize, t: f32, with_ambience: bool) -> Self {
         let mut f = Frame {
             tools_row: 0,
+            selected_row: None,
             controls: None,
             w,
             h,

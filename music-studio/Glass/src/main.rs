@@ -333,7 +333,7 @@ struct Studio {
     edge_time: f32,
     smooth_bars: [f32; 32],
     smooth_peaks: [f32; 32],
-    cam_lifts: [f32; 3],
+    tabs: [glass::TabMotion; 3],
     last_top_click: Option<Instant>,
 }
 
@@ -365,7 +365,7 @@ impl Studio {
             edge_time: 0.,
             smooth_bars: [0.0; 32],
             smooth_peaks: [0.0; 32],
-            cam_lifts: [0.0; 3],
+            tabs: [glass::TabMotion::default(); 3],
             last_top_click: None,
         }
     }
@@ -1058,6 +1058,10 @@ impl Studio {
             return;
         }
 
+        if ctx.input(|i| i.viewport().minimized == Some(true)) {
+            ctx.request_repaint_after(Duration::from_millis(150));
+            return;
+        }
         self.sync_window_size(&ctx);
         let (cols, rows) = self.grid_dims();
         let aspect = self.app.aspect();
@@ -1135,12 +1139,17 @@ impl Studio {
                     area.left() + (area.width() - grid_w) * 0.5,
                     area.top() + cam_headroom + (avail_h - grid_h) * 0.5,
                 );
-                let grid_rect = Rect::from_min_size(origin, Vec2::new(grid_w, grid_h));
-
-                self.last_grid_rect = grid_rect;
+                let scale = ctx.pixels_per_point();
+                let snap = |point: Pos2| {
+                    area.min + ((point - area.min) * scale).round() / scale
+                };
+                let grid_rect = Rect::from_min_max(snap(origin), snap(origin + Vec2::new(grid_w, grid_h)));
+                // Pixel snapping belongs to the outer shell. Keep the content and
+                // pointer grid at the exact aspect ratio selected by the user.
+                self.last_grid_rect = Rect::from_min_size(origin, Vec2::new(grid_w, grid_h));
                 self.last_cell = Vec2::new(cell_w, cell_h);
 
-                let chassis = grid_rect.shrink(1.2);
+                let chassis = glass::chassis(grid_rect);
 
                 let bg_mode = self.app.cfg["studio_bg"].as_u64().unwrap_or(0);
                 let has_shader = {
@@ -1188,7 +1197,16 @@ impl Studio {
                             Pos2::new(origin.x + x as f32 * cell_w, row_top),
                             Pos2::new(origin.x + x_end as f32 * cell_w, row_top + cell_h + 0.5),
                         );
-                        painter.rect_filled(r.shrink(0.6), (cell_h*0.24) as u8, alpha(rgb(bg),0.87));
+                        let mut opacity = 0.87;
+                        if frame.selected_row == Some(y) {
+                            let id = egui::Id::unique("menu_selection");
+                            let y_anim = ctx.animate_value_with_time(id, y as f32, 0.105);
+                            let offset = (y_anim - y as f32).clamp(-1., 1.);
+                            painter.rect_filled(r.translate(Vec2::new(0., offset * cell_h)).shrink(0.6),
+                                (cell_h * 0.24) as u8, alpha(accent, 0.12 * offset.abs()));
+                            opacity -= 0.24 * offset.abs();
+                        }
+                        painter.rect_filled(r.shrink(0.6), (cell_h*0.24) as u8, alpha(rgb(bg), opacity));
                         x = x_end;
                     }
                 }
@@ -1352,7 +1370,7 @@ impl Studio {
                     dt,
                     maximized,
                     os_cursor,
-                    &mut self.cam_lifts,
+                    &mut self.tabs,
                 );
                 self.update_window_region(area, grid_rect, &tab_rects, maximized);
 
@@ -1379,7 +1397,11 @@ impl Studio {
         if !self.options {
             self.bounce_input = None;
         }
-        let period = Duration::from_secs_f64(1.0 / stage::fps(&self.app) as f64);
+        let mut fps = stage::fps(&self.app);
+        if !ctx.input(|i| i.focused || i.pointer.hover_pos().is_some()) {
+            fps = fps.min(30);
+        }
+        let period = Duration::from_secs_f64(1.0 / fps as f64);
         ctx.request_repaint_after(period.saturating_sub(self.last_frame.elapsed()));
     }
 
@@ -1390,7 +1412,7 @@ impl Studio {
         if self.hwnd == 0 {
             return egui_pos;
         }
-        let any_lifted = self.cam_lifts.iter().any(|&v| v > 0.01);
+        let any_lifted = self.tabs.iter().any(|v| v.lift > 0.01);
         if egui_pos.is_none() && !any_lifted {
             return None;
         }
@@ -1448,8 +1470,7 @@ impl Studio {
             let gx1 = ((grid_rect.right() - area.left()) * sx).round() as i32;
             let gy1 = ((grid_rect.bottom() - area.top()) * sy).round() as i32;
 
-            let q = grid_rect.shrink(1.2);
-            let corner_pts = (q.width().min(q.height()) * 0.045).min(26.0);
+            let corner_pts = glass::corner_radius(glass::chassis(grid_rect)) + 1.2;
             let corner_d = ((corner_pts * 2.0) * sx.min(sy)).round() as i32;
 
             let mut phys_tabs = [(0, 0, 0, 0); 3];
@@ -1474,7 +1495,7 @@ impl Studio {
                 return;
             }
 
-            let tab_d = (11.0 * sx.min(sy)).round().max(6.0) as i32;
+            let tab_d = (2. * (glass::TAB_RADIUS as f32 + 2.) * sx.min(sy)).round().max(6.0) as i32;
             for &(tx0, ty0, tx1, ty1) in &phys_tabs {
                 if tx1 > tx0 && ty1 > ty0 {
                     let tab_rgn = CreateRoundRectRgn(tx0, ty0, tx1 + 1, ty1 + 1, tab_d, tab_d);
@@ -1519,14 +1540,20 @@ impl Studio {
 
         // 1. 8-way perimeter resize (when not maximized)
         if !maximized {
-            let grab = 5.5;
+            let grab = 7.;
+            let corner = glass::corner_radius(chassis).clamp(12., 18.);
             let outer = chassis.expand(grab);
             if outer.contains(p) {
-                let near_l = (p.x - chassis.left()).abs() <= grab;
-                let near_r = (p.x - chassis.right()).abs() <= grab;
-                let near_b = (p.y - chassis.bottom()).abs() <= grab;
-                let near_t = (p.y - chassis.top()).abs() <= grab
-                    && (p.x < chassis.left() + 20.0 || p.x > chassis.right() - 12.0);
+                let l = (p.x - chassis.left()).abs();
+                let r = (p.x - chassis.right()).abs();
+                let t = (p.y - chassis.top()).abs();
+                let b = (p.y - chassis.bottom()).abs();
+                let diagonal = l.min(r) < corner && t.min(b) < corner;
+                let near_l = l <= grab || diagonal && l < corner;
+                let near_r = r <= grab || diagonal && r < corner;
+                let near_b = b <= grab || diagonal && b < corner;
+                // Keep the title band draggable and the LEDs clickable.
+                let near_t = (t <= grab && (l <= 22. || r <= 22.)) || diagonal && t < corner;
 
                 use egui::{CursorIcon, ResizeDirection};
                 let resize = match (near_l, near_r, near_t, near_b) {
@@ -1542,6 +1569,12 @@ impl Studio {
                 };
                 if let Some((dir, icon)) = resize {
                     ctx.set_cursor_icon(icon);
+                    let point = chassis.shrink(2.).clamp(p);
+                    let ink = self.app.preview_theme().map_or(Color32::LIGHT_BLUE, |th| rgb(th.colors[1]));
+                    let overlay = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("resize_hint")));
+                    for (radius, strength) in [(13., 0.06), (8., 0.10), (4., 0.16)] {
+                        overlay.circle_filled(point, radius, alpha(ink, strength));
+                    }
                     if pressed {
                         ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(dir));
                     }
@@ -2040,30 +2073,32 @@ fn popup_camera_window_buttons_slide_individually() {
 
     // Initial pass to establish grid_rect and verify all 3 camera modules start fully retracted
     let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), ..Default::default() }, |ui| s.render(ui));
-    assert_eq!(s.cam_lifts, [0.0, 0.0, 0.0]);
+    assert_eq!(s.tabs.map(|tab| tab.lift), [0.; 3]);
 
     let (centers, _, slot_y) = glass::popup_slot_centers(s.last_grid_rect);
     let hover_close = Pos2::new(centers[2], slot_y);
 
     // Hover ONLY the 3rd LED dash (Close) -> only module #2 slides up out of the top border!
-    std::thread::sleep(Duration::from_millis(25));
+    s.last_frame = Instant::now() - Duration::from_millis(75);
     let _ = ctx.run_ui(egui::RawInput {
         screen_rect: Some(screen),
         events: vec![Event::PointerMoved(hover_close)],
         ..Default::default()
     }, |ui| s.render(ui));
-    assert_eq!(s.cam_lifts[0], 0.0);
-    assert_eq!(s.cam_lifts[1], 0.0);
-    assert!(s.cam_lifts[2] > 0.0);
+    assert_eq!(s.tabs[0].lift, 0.0);
+    assert_eq!(s.tabs[1].lift, 0.0);
+    assert!(s.tabs[2].lift > 0.0);
 
     // Moving pointer down into the stage retracts module #2 back into the slot
-    std::thread::sleep(Duration::from_millis(30));
-    let _ = ctx.run_ui(egui::RawInput {
-        screen_rect: Some(screen),
-        events: vec![Event::PointerMoved(s.last_grid_rect.center())],
-        ..Default::default()
-    }, |ui| s.render(ui));
-    assert!(s.cam_lifts[2] < 1.0);
+    for _ in 0..9 {
+        s.last_frame = Instant::now() - Duration::from_millis(75);
+        let _ = ctx.run_ui(egui::RawInput {
+            screen_rect: Some(screen),
+            events: vec![Event::PointerMoved(s.last_grid_rect.center())],
+            ..Default::default()
+        }, |ui| s.render(ui));
+    }
+    assert_eq!(s.tabs[2].lift, 0.);
 }
 
 #[test]

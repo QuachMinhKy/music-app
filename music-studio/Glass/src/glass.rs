@@ -88,7 +88,7 @@ impl Backdrop {
         light: f32,
     ) {
         let fx = self.clone();
-        let q = rect.shrink(1.2);
+        let q = chassis(rect);
         let sw = screen.width().max(1.0);
         let sh = screen.height().max(1.0);
         // Convert stage rect into OpenGL NDC (-1..1, Y up)
@@ -264,21 +264,89 @@ pub fn title(
     (center.x - gap - h * 0.36, center.x + gap + h * 0.36)
 }
 
-/// Mechanical ease-in-out curve like a motorized pop-up phone camera.
-#[inline]
-fn motor_curve(x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    if x < 0.5 {
-        2.0 * x * x
-    } else {
-        1.0 - (-2.0 * x + 2.0).powi(2) * 0.5
+pub fn chassis(grid: Rect) -> Rect {
+    grid.shrink(1.2)
+}
+
+pub fn corner_radius(frame: Rect) -> f32 {
+    (frame.width().min(frame.height()) * 0.045).clamp(0., 26.)
+}
+
+pub const TAB_RADIUS: u8 = 5;
+
+#[derive(Clone, Copy, Default)]
+pub struct TabMotion {
+    pub lift: f32,
+    velocity: f32,
+    dwell: f32,
+    linger: f32,
+    press: f32,
+    light: f32,
+}
+
+impl TabMotion {
+    fn advance(&mut self, dt: f32, over: bool, sibling: bool, down: bool) {
+        // Integrate in short steps to keep the spring stable at low frame rates.
+        let steps = (dt * 300.).ceil().max(1.) as usize;
+        let h = dt / steps as f32;
+        for _ in 0..steps {
+            if over {
+                self.dwell += h;
+                if self.dwell >= 0.04 || down || self.linger > 0. || self.lift > 0.05 {
+                    self.linger = 0.12;
+                }
+            } else {
+                self.dwell = 0.;
+                self.linger = if sibling { 0. } else { (self.linger - h).max(0.) };
+            }
+            let open = self.linger > 0.;
+            let (target, speed, damping) = if open { (1., 22., 0.70) } else { (0., 28., 1.) };
+            self.velocity += h * speed * ((target - self.lift) * speed - 2. * damping * self.velocity);
+            self.lift = (self.lift + h * self.velocity).clamp(0., 1.045);
+            if (target - self.lift).abs() < 0.001 && self.velocity.abs() < 0.03 {
+                self.lift = target;
+                self.velocity = 0.;
+            }
+            let sink = if over && down { 1.7 } else { 0. };
+            self.press += (sink - self.press) * h * 45.;
+            self.light += ((over as u8 as f32) - self.light) * h * 36.;
+        }
+    }
+}
+
+#[test]
+fn tab_dwell_reversal_and_settling() {
+    for fps in [30, 60, 144] {
+        let mut tab = TabMotion::default();
+        let dt = 1. / fps as f32;
+        tab.advance(dt, true, false, false);
+        assert_eq!(tab.lift, 0.);
+        assert!(tab.light > 0.);
+        let mut peak = 0_f32;
+        for _ in 0..fps {
+            tab.advance(dt, true, false, false);
+            peak = peak.max(tab.lift);
+        }
+        assert!(peak > 1. && peak <= 1.045);
+        assert_eq!(tab.lift, 1.);
+        tab.advance(0.08, false, false, false);
+        assert_eq!(tab.lift, 1.);
+        tab.advance(0.04, false, true, false);
+        assert!(tab.velocity < 0.);
+        let before = tab.lift;
+        tab.advance(0.001, true, false, false);
+        assert!(tab.lift < before);
+        for _ in 0..fps {
+            tab.advance(dt, false, false, false);
+        }
+        assert_eq!(tab.lift, 0.);
     }
 }
 
 /// Compute the 3 top-right slot X centers and fixed housing width for the pop-up camera window buttons.
 pub fn popup_slot_centers(grid_rect: Rect) -> ([f32; 3], f32, f32) {
-    let q = grid_rect.shrink(1.2);
-    let corner = (q.width().min(q.height()) * 0.045).min(26.0);
+    let q = chassis(grid_rect);
+    let corner = corner_radius(q);
     let mod_w = (q.width() * 0.042).clamp(15.5, 20.0);
     let step = mod_w + 4.0;
     let right_cx = q.right() - corner.max(10.0) - mod_w * 0.5 - 2.0;
@@ -301,12 +369,13 @@ pub fn popup_window_controls(
     dt: f32,
     maximized: bool,
     os_cursor: Option<Pos2>,
-    lifts: &mut [f32; 3],
+    tabs: &mut [TabMotion; 3],
 ) -> (Option<WindowCmd>, [Option<Rect>; 3], bool) {
     let (centers, mod_w, slot_y) = popup_slot_centers(grid_rect);
     let max_rise = (mod_w * 1.02).clamp(16.5, 19.5);
-    let neon_col = stage::neon(accent);
-    let bright_core = mix(neon_col, Color32::WHITE, 0.78);
+    let theme = stage::neon(accent);
+    let colors = [rgb(0xffd78a), rgb(0x62f5be), rgb(0xff6865)];
+    let breath = ctx.input(|i| (i.time * 2.5).sin() as f32);
 
     let (egui_pos, clicked, down) = ctx.input(|i| {
         (
@@ -327,39 +396,33 @@ pub fn popup_window_controls(
     let mut tab_rects = [None; 3];
     let upward = !maximized && (slot_y - screen.top()) >= 14.0;
 
+    // Pick one LED even when expanded hit areas overlap.
+    let half_w = mod_w * 0.5;
+    let hovered = hover_pos.and_then(|pos| {
+        (0..3).filter(|&i| {
+            let reach = tabs[i].lift * max_rise;
+            let top = if upward { slot_y - reach - 3. } else { screen.top() };
+            let bottom = if upward { slot_y + 10.5 } else { slot_y + (reach + 4.).max(10.5) };
+            (pos.x - centers[i]).abs() <= half_w + 2. + tabs[i].lift * 2.
+                && (top..=bottom).contains(&pos.y)
+        }).min_by(|&i, &j| (pos.x - centers[i]).abs().total_cmp(&(pos.x - centers[j]).abs()))
+    });
+
     for i in 0..3 {
         let cx = centers[i];
-        let half_w = mod_w * 0.5;
-
-        let hit_rect = if upward {
-            // When retracted, top trigger starts at slot_y - 2.0 (right on the flush LED dash);
-            // once rising, hitbox expands upward with the rising tab so the cursor can follow it up!
-            let cur_rise = motor_curve(lifts[i]) * max_rise;
-            Rect::from_min_max(
-                pos2(cx - half_w - 2.2, (slot_y - cur_rise - 3.0).max(screen.top())),
-                pos2(cx + half_w + 2.2, slot_y + 10.5),
-            )
-        } else {
-            Rect::from_min_max(
-                pos2(cx - half_w - 2.2, screen.top()),
-                pos2(cx + half_w + 2.2, slot_y + max_rise + 5.0),
-            )
-        };
-        let over = hover_pos.is_some_and(|pos| hit_rect.contains(pos));
+        let over = hovered == Some(i);
         if over {
             any_hovered = true;
             if clicked {
                 triggered = Some(cmds[i]);
             }
         }
-
-        let rate_up = 5.4;
-        let rate_dn = 4.6;
-        lifts[i] = (lifts[i] + if over { dt * rate_up } else { -dt * rate_dn }).clamp(0.0, 1.0);
-        let u = motor_curve(lifts[i]);
-        let press_sink = if over && down { 1.5 } else { 0.0 };
-        let rise = (u * max_rise - press_sink).max(0.0);
-
+        let tab = &mut tabs[i];
+        tab.advance(dt, over, hovered.is_some() && !over, down);
+        let u = tab.lift.min(1.);
+        let rise = (tab.lift * max_rise - tab.press).max(0.);
+        let neon_col = mix(theme, colors[i], (u * 0.78 + tab.light * 0.22).min(1.));
+        let bright_core = mix(neon_col, Color32::WHITE, 0.78);
         let left = cx - half_w;
         let right = cx + half_w;
 
@@ -380,8 +443,8 @@ pub fn popup_window_controls(
                 let cp = p.with_clip_rect(clip_rect);
                 let mod_rect = Rect::from_min_max(pos2(left, top_y), pos2(right, slot_y + 6.0));
                 let top_round = CornerRadius {
-                    nw: 5,
-                    ne: 5,
+                    nw: TAB_RADIUS,
+                    ne: TAB_RADIUS,
                     sw: 0,
                     se: 0,
                 };
@@ -396,7 +459,9 @@ pub fn popup_window_controls(
                 );
 
                 let ic = pos2(cx, top_y + max_rise * 0.54);
-                draw_cam_icon(&cp, i, ic, mod_w, maximized, bg, neon_col, bright_core);
+                let mut icon_layer = cp.clone();
+                icon_layer.set_opacity(((u - 0.38) / 0.52).clamp(0., 1.));
+                draw_cam_icon(&icon_layer, i, ic, mod_w, maximized, bg, neon_col, bright_core);
             } else {
                 let clip_rect = Rect::from_min_max(
                     pos2(left - 10.0, slot_y - 0.5),
@@ -408,8 +473,8 @@ pub fn popup_window_controls(
                 let bot_round = CornerRadius {
                     nw: 0,
                     ne: 0,
-                    sw: 5,
-                    se: 5,
+                    sw: TAB_RADIUS,
+                    se: TAB_RADIUS,
                 };
 
                 cp.rect_filled(mod_rect.expand(1.4), bot_round, alpha(neon_col, 0.25 * u));
@@ -422,14 +487,19 @@ pub fn popup_window_controls(
                 );
 
                 let ic = pos2(cx, bot_y - max_rise * 0.52);
-                draw_cam_icon(&cp, i, ic, mod_w, maximized, bg, neon_col, bright_core);
+                let mut icon_layer = cp.clone();
+                icon_layer.set_opacity(((u - 0.38) / 0.52).clamp(0., 1.));
+                draw_cam_icon(&icon_layer, i, ic, mod_w, maximized, bg, neon_col, bright_core);
             }
         }
 
         // Leading Cap LED Strip (`—`)
         let cap_y = if upward { slot_y - rise } else { slot_y + rise };
         let cap_half = (half_w * 0.66).max(4.8);
-        let halo_alpha = 0.22 + 0.12 * pulse + 0.18 * u;
+        let halo_alpha = 0.21 + 0.05 * breath + 0.12 * pulse + 0.18 * u + 0.20 * tab.light;
+        let slot = [pos2(left - 1.5, slot_y), pos2(right + 1.5, slot_y)];
+        p.line_segment(slot, Stroke::new(2.4, alpha(Color32::BLACK, 0.48 * u)));
+        p.line_segment(slot, Stroke::new(1., alpha(theme, 0.68 * (1. - u))));
         p.line_segment(
             [pos2(cx - cap_half - 1.0, cap_y), pos2(cx + cap_half + 1.0, cap_y)],
             Stroke::new(3.8, alpha(neon_col, halo_alpha)),
@@ -446,7 +516,7 @@ pub fn popup_window_controls(
         if rise > 0.5 {
             p.line_segment(
                 [pos2(left - 0.8, slot_y), pos2(right + 0.8, slot_y)],
-                Stroke::new(1.0, alpha(neon_col, 0.44 * u)),
+                Stroke::new(1.0, alpha(neon_col, 0.18 * u)),
             );
         }
     }

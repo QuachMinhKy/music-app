@@ -265,7 +265,7 @@ pub fn settings(ui: &mut egui::Ui, a: &mut App, open: &mut bool, draft: &mut Opt
             let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 94.), egui::Sense::hover());
             let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
             let t = ui.input(|i| i.time.rem_euclid(2.4)) as f32;
-            let middle = r.center().y + 10.;
+            let middle = r.center().y - 4.;
             let g = 9.;
             let color = lyric_color(a, a.theme().map_or(Color32::LIGHT_BLUE, |th| rgb(th.colors[1])), t, 0.);
             for k in -2..=2 {
@@ -273,14 +273,18 @@ pub fn settings(ui: &mut egui::Ui, a: &mut App, open: &mut bool, draft: &mut Opt
                 p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1., alpha(color, 0.4)));
             }
             draw_treble_clef(&p, r.left()+18., middle, g, color);
-            for i in 0..6 {
+            let family = lyric_family(a);
+            let step = (r.width() - 38.) / 6.;
+            for (i, word) in ["Cùng", "nghe", "nhạc", "mỗi", "ngày", "nhé"].iter().enumerate() {
                 let at = i as f32 * 0.4;
                 let b = word_bounce((t-at).rem_euclid(2.4), 0., 0.4, a.bounce_height());
                 let x = r.left()+38.+(r.width()-38.)*(i as f32+0.5)/6.;
                 let rest = middle + (1. - (i%3) as f32)*g;
-                let travel = (rest - r.top() - 1.65*g).max(0.);
-                let y = rest - (b * g * 0.68).min(travel);
-                draw_musical_note(&p, pos2(x,y), radius(g,a.note_size()), g, 0.4, color, 0);
+                let rad = radius(g, a.note_size());
+                let (y, ty) = pair_positions(rest, middle + 34., r.top(), g, rad, 0.4, b);
+                draw_musical_note(&p, pos2(x,y), rad, g, 0.4, color, 0);
+                staff_word(&p, &family, pos2(x, ty), word, 13., step.max(1.), color, b > 0.,
+                    middle - 2.*g, middle + 2.*g, background(a));
             }
             if dirty {
                 a.save();
@@ -377,7 +381,14 @@ pub fn controls(p: &Painter, frame: &Frame, a: &App, origin: Pos2, cell: Vec2, a
             }
             line(head, th * 0.055, mix(light, Color32::WHITE, 0.5));
         }
-        let r = th * if hover { 0.245 } else { 0.185 };
+        let over = p.ctx().animate_bool_with_time(egui::Id::unique(("track", row_idx)), hover, 0.10);
+        let r = th * (0.185 + over * 0.06);
+        if hover && row_idx == bar {
+            if let Some(pos) = p.ctx().pointer_hover_pos() {
+                let x = pos.x.clamp(from.x, to.x);
+                p.circle_stroke(pos2(x, y_px), r * 1.6, Stroke::new(1., alpha(light, 0.8)));
+            }
+        }
         p.circle_filled(head, r * 2.05, alpha(ink, 0.18));
         p.circle_filled(head, r * 1.32, ink);
         p.circle_filled(head, r * 0.92, Color32::WHITE);
@@ -573,9 +584,11 @@ pub fn lights(
     if bmode == 9 || (a.lyrics_only && a.menu == Menu::Closed) {
         return;
     }
-    let q = r.shrink(1.2);
+    let q = glass::chassis(r);
     let mut distance = 0.0;
-    let corner = (q.width().min(q.height())*0.045).min(26.);
+    let corner = glass::corner_radius(q);
+    let focus = p.ctx().animate_bool_with_time(egui::Id::unique("edge_focus"), p.ctx().input(|i| i.focused), 0.18);
+    let gain = (0.74 + 0.26 * focus) * (1. + beat * 0.10);
     let arc = corner*std::f32::consts::FRAC_PI_2;
     let perimeter = (2.0 * (q.width() + q.height()) + 4.*(arc-2.*corner)).max(1.0);
     let style = a.edge_style();
@@ -616,8 +629,8 @@ pub fn lights(
             let intensity = edge_light(style, pos, edge_time);
             let col = mix(edge, Color32::WHITE, 0.12 * intensity.powi(6));
             let base = mesh.vertices.len() as u32;
-            for (offset, opacity) in [(-3.,0.),(-1.25,0.10),(-0.8,1.),(0.8,1.),(1.25,0.10),(4.,0.)] {
-                mesh.colored_vertex(point + normal*offset, alpha(col, opacity*intensity));
+            for (offset, opacity) in [(-1.2,0.),(-0.9,0.40),(-0.65,1.),(0.8,1.),(1.6,0.18),(5.,0.)] {
+                mesh.colored_vertex(point + normal*offset, alpha(col, (opacity * intensity * gain).min(1.)));
             }
             if let Some(last) = previous {
                 for k in 0..5 {
@@ -716,12 +729,25 @@ impl PortraitRow {
         }
     }
 
-    fn text_y(&self, note_bottom: f32, staff_bottom: f32, ascent: f32, bounce: f32) -> f32 {
-        let limit = note_bottom.max(staff_bottom) + ascent + self.gap * 0.36;
-        let room = (self.text - limit).max(0.);
-        // Ease into the available space even at maximum height.
-        self.text - room * (1. - (-bounce * 0.46).exp())
+}
+
+// Move the entire pair, including the note stem, within its own row.
+// A soft limit keeps the peak rounded even at 10x.
+fn pair_positions(note: f32, text: f32, top: f32, gap: f32, rad: f32, dur: f32, bounce: f32) -> (f32, f32) {
+    let ink = if dur < 1.35 { gap * 1.85 } else { rad.max(gap * 0.74) };
+    let room = (note - top - ink - 1.).max(0.);
+    let travel = room * (bounce * gap * 0.78 / room.max(0.01)).tanh();
+    (note - travel, text - travel)
+}
+
+fn staff_word(p: &Painter, family: &FontFamily, at: Pos2, word: &str, size: f32,
+              width: f32, color: Color32, lit: bool, top: f32, bottom: f32, bg: Color32) {
+    if !word.is_empty() && at.y - size <= bottom + 1. && at.y + size >= top - 1. {
+        let w = layout_width(p, word, FontId::new(size, family.clone())).min(width);
+        let mask = Rect::from_center_size(at, vec2(w + 2., size * 1.16));
+        p.rect_filled(mask, size * 0.28, alpha(bg, 0.72));
     }
+    label(p, family, at, word, size, width, color, lit);
 }
 
 struct StaffLayout {
@@ -1032,12 +1058,13 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
     if page > 0 {
         if let Some(first) = notes.get(layout.starts[page]) {
             let phase = ((now-first.at)/0.18).clamp(0.,1.);
-            p.set_opacity(0.38+0.62*phase*(2.-phase));
+            p.set_opacity(0.42 + 0.58 * phase * phase * (3. - 2. * phase));
         }
     }
     let font_size = layout.size;
     let pulse = if a.playing() && a.reactive() { a.pulse().clamp(0.0, 1.0) } else { 0.0 };
     let hi_gfx = quality(a) > 0;
+    let staff_bg = background(a);
 
     for j in 0..rows {
         let top = r.top() + row * j as f32;
@@ -1114,9 +1141,9 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             // Use a fixed envelope there so extending a note cannot restart its fall.
             let motion_end = if a.score.notes.is_empty() { n.at + 0.55 } else { n.end };
             let bounce = word_bounce(now, n.at, motion_end, bounce_mul);
-            let ceiling = (top + rad + 0.8 * gap).max(r.top() + rad * 1.35);
-            let max_travel = (base_y - ceiling).max(0.0);
-            let y = base_y - (bounce * gap * 0.78).min(max_travel);
+            let rest_text = (top + portrait.as_ref().map_or(row * 0.83, |v| v.text))
+                .max(base_y + rad + layout.ascent + 0.5);
+            let (y, text_y) = pair_positions(base_y, rest_text, top, gap, rad, dur, bounce);
             let on = now >= n.at && now < n.end;
             let word_col = lyric_color(a, c, now.min(n.end), index as f32);
             // Exact same color for both musical note and lyric word before, during, and after bounce!
@@ -1139,20 +1166,9 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
                 }
             }
             draw_musical_note(&p, pos, rad, gap, dur, shared_col, n.alter);
-            let text_y = match &portrait {
-                Some(v) => top + v.text_y(y - top + rad, v.middle + half, layout.ascent, bounce),
-                None => top + row * 0.83 - (bounce * font_size * 0.28).min(row * 0.56),
-            };
-            // Clean crisp lyric label (NO moving sparkle dot on lyric characters!)
-            label(
-                &p,
-                &family,
-                pos2(x, text_y),
-                &n.lyric,
-                font_size,
-                f32::INFINITY,
-                shared_col,
-                on,
+            staff_word(
+                &p, &family, pos2(x, text_y), &n.lyric, font_size, width,
+                shared_col, on, middle - half, middle + half, staff_bg,
             );
         }
     }
@@ -1424,8 +1440,10 @@ fn portrait_notes_clear_vietnamese_accents() {
                         let bottom = v.middle + v.gap * (lines - 1) as f32 * 0.5;
                         let low = bottom + 0.5 * v.gap + radius(v.gap, 3);
                         for bounce in [0., 1., 4., 10.] {
-                            let center = v.text_y(low, bottom, layout.ascent, bounce);
-                            assert!(center - layout.ascent > low, "{name} {row} {lines}");
+                            let rad = radius(v.gap, 3);
+                            let (note, center) = pair_positions(low - rad, v.text, 0., v.gap, rad, 0.4, bounce);
+                            assert!((low - rad - note - (v.text - center)).abs() < 0.001);
+                            assert!(center - layout.ascent > note + rad, "{name} {row} {lines}");
                             assert!(center <= v.text && center + layout.size < row);
                         }
                     }
@@ -1462,6 +1480,21 @@ fn uniform_vietnamese_staff_text() {
             }
         }
     });
+}
+
+#[test]
+fn pair_travel_is_shared_and_bounded() {
+    for (note, text, gap) in [(48., 83., 9.), (37.5, 75.5, 6.4), (25., 83., 9.)] {
+        let mut prev = -1.;
+        for height in [0., 0.5, 1., 2., 5., 10.] {
+            let (y, ty) = pair_positions(note, text, 0., gap, gap * 0.71, 0.4, height);
+            assert!(((note - y) - (text - ty)).abs() < 0.0001);
+            assert!(y >= gap * 1.85 && note - y >= prev);
+            if height == 0. { assert_eq!((y, ty), (note, text)); }
+            else { assert!(y < note && ty < text); }
+            prev = note - y;
+        }
+    }
 }
 
 #[test]
