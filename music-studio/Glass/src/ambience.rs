@@ -354,6 +354,10 @@ mod tests {
     use super::*;
     fn blank() -> Frame {
         Frame {
+            tools_row: 0,
+            selected_row: None,
+            menu_text: Vec::new(),
+            controls: None,
             w: 52,
             h: 26,
             cells: vec![(' ', 0); 52 * 26],

@@ -18,10 +18,22 @@ const BORDER_INK: u32 = 1 << 25;
 const PARTICLE_INK: u32 = 1 << 26;
 pub const BOLD_FLAG: u32 = B;
 pub type Cell = (char, u32);
+/// Native text overlays keep the terminal grid's hit targets and right-hand controls.
+pub struct MenuText {
+    pub row: usize,
+    pub end: usize,
+    pub text: String,
+    pub kind: MenuTextKind,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MenuTextKind { Heading, Item, Navigation }
+
 pub struct Frame {
     // Seek row, play column and optional volume track (row, start, end).
     pub tools_row: usize,
     pub selected_row: Option<usize>,
+    pub menu_text: Vec<MenuText>,
     pub controls: Option<(usize, usize, Option<(usize, usize, usize)>)>,
     pub w: usize,
     pub h: usize,
@@ -1651,12 +1663,19 @@ impl Frame {
                 lookup(SNOW_EFFECTS, &a.cfg["snow_id"]) + 1,
             ),
         };
+        let native_text = gui && a.song_modal == SongModal::None;
         let native_search = gui && a.menu == Menu::Songs && self.h >= 24
             && a.song_modal == SongModal::None;
         if !native_search {
             self.panel(2, 2, w - 4, bg);
             self.text(2, 2, &" ".repeat(w - 4), HL);
             self.center(2, &clip(&title, w - 4), HL);
+            if native_text {
+                self.menu_text.push(MenuText {
+                    row: 2, end: w - 2, kind: MenuTextKind::Heading,
+                    text: if a.menu == Menu::Home { "MENU CHÍNH".into() } else { title },
+                });
+            }
         }
         if l.status >= 9 {
             if gui && a.menu == Menu::Songs && self.h >= 24 {
@@ -1821,6 +1840,14 @@ impl Frame {
                 self.panel(y, 2, w - 4 - pad_r, 0x0a2a18);
             }
             let mark_w = mark.width();
+            if native_text {
+                self.menu_text.push(MenuText {
+                    row: y,
+                    end: if is_song { w - 12 } else { w - 2 - pad_r - mark_w },
+                    text: label.clone(),
+                    kind: MenuTextKind::Item,
+                });
+            }
             let mut label = clip(
                 &format!("{} {label}", if cur { '►' } else { ' ' }),
                 w.saturating_sub(5 + pad_r + mark_w + if is_song { 6 } else { 0 }),
@@ -2013,6 +2040,18 @@ impl Frame {
                 );
             }
             if l.status >= 9 {
+                if native_text {
+                    let hint = match a.menu {
+                        Menu::Home => "↑ ↓ Di chuyển    Enter Chọn    Esc Đóng",
+                        Menu::Songs => "Tab Lọc    F4 Sửa    F5 Xóa    F3 Chờ",
+                        Menu::Effects => "← → Đổi nhóm    Enter Chọn    Esc Hủy",
+                        _ => "↑ ↓ Xem thử    Enter Áp dụng    Esc Quay lại",
+                    };
+                    self.menu_text.push(MenuText {
+                        row: l.status - 1, end: w - 2,
+                        text: hint.into(), kind: MenuTextKind::Navigation,
+                    });
+                }
                 self.center(
                     l.status - 1,
                     &clip(
@@ -2390,6 +2429,7 @@ impl Frame {
         let mut f = Frame {
             tools_row: 0,
             selected_row: None,
+            menu_text: Vec::new(),
             controls: None,
             w,
             h,

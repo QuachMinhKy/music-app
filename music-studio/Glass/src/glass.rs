@@ -219,7 +219,64 @@ pub fn panel(p: &Painter, rect: Rect, bg: Color32, accent: Color32, radius: f32)
     }
 }
 
-/// Centered song title on the top neon border (NO app name), leaving clean clearance for the 3 pop-up controls on top-right.
+fn vietnam_font(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("Be Vietnam Pro SemiBold".into()))
+}
+
+// Center the visible ink, including accents, independently of font line spacing.
+fn centered_ink(g: &egui::Galley, center: Pos2) -> Pos2 {
+    center - g.mesh_bounds.center().to_vec2()
+}
+
+pub fn bloom(p: &Painter, at: Pos2, g: &Arc<egui::Galley>, color: Color32, radius: f32) {
+    for i in 0..8 {
+        let delta = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+        p.galley_with_override_text_color(at + delta * radius, g.clone(), alpha(color, 0.10));
+    }
+}
+
+pub fn menu_line(p: &Painter, line: &music::view::MenuText, origin: Pos2, cell: Vec2,
+                 accent: Color32, selected: bool) {
+    use music::view::MenuTextKind::*;
+    let h = cell.y;
+    let left = origin.x + 2.3 * cell.x;
+    let right = origin.x + (line.end as f32 - 0.3) * cell.x;
+    let y = origin.y + (line.row as f32 + 0.5) * h;
+    let center = pos2((left + right) * 0.5, y);
+    let neon = stage::neon(accent);
+    let (size, max_height, ink) = match line.kind {
+        Heading => (1.22, 1.15, mix(neon, Color32::WHITE, 0.82)),
+        Navigation => (0.96, 0.93, mix(accent, Color32::WHITE, 0.68)),
+        Item => (1.0, 0.95, mix(accent, Color32::WHITE, if selected { 0.98 } else { 0.72 })),
+    };
+    let indent = if line.kind == Item { cell.x * 1.7 } else { 0. };
+    let width = (right - left - indent).max(1.);
+    let mut job = egui::text::LayoutJob::simple_singleline(line.text.clone(), vietnam_font(h * size), ink);
+    let measured = p.layout_job(job.clone());
+    let scale = (h * max_height / measured.mesh_bounds.height().max(1.))
+        .min(width / measured.size().x.max(1.)).min(1.);
+    job.sections[0].format.font_id.size *= if line.kind == Item { scale.max(0.88) } else { scale };
+    job.wrap.max_width = width;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let g = p.layout_job(job);
+    if !g.mesh_bounds.is_positive() { return; }
+    let mut at = centered_ink(&g, center);
+    if line.kind == Item {
+        at.x = left + indent;
+        if selected {
+            let mark = pos2(left + 0.55 * cell.x, y);
+            p.circle_filled(mark, h * 0.29, alpha(neon, 0.20));
+            p.circle_filled(mark, h * 0.14, mix(neon, Color32::WHITE, 0.62));
+        }
+    }
+    if line.kind == Heading || selected {
+        bloom(p, at, &g, neon, (h * 0.09).clamp(1., 3.));
+    }
+    p.galley(at, g, ink);
+}
+
+/// Keep the title centered while reserving space for all three window controls.
 pub fn title(
     p: &Painter,
     rect: Rect,
@@ -231,29 +288,44 @@ pub fn title(
 ) -> (f32, f32) {
     let text = a
         .song()
-        .map_or("Chọn bài hát", |s| s.title.as_str());
-    let ink = mix(accent, Color32::WHITE, 0.80);
+        .map(|s| s.title.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("Chọn bài hát");
     let neon_col = stage::neon(accent);
-    let font = FontId::new(
-        (h * 0.72).clamp(11.0, 22.0),
-        FontFamily::Name("Be Vietnam Pro SemiBold".into()),
-    );
-    let g = p.layout_no_wrap(text.into(), font, ink);
+    let ink = mix(neon_col, Color32::WHITE, 0.55);
+    let size = (h * 1.15).min(34.);
+    let mut g = p.layout_no_wrap(text.into(), vietnam_font(size), ink);
+    if g.mesh_bounds.height() > h * 1.22 {
+        g = p.layout_no_wrap(text.into(), vietnam_font(size * h * 1.22 / g.mesh_bounds.height()), ink);
+    }
 
     // Keep symmetric around rect.center().x while leaving clean room for the 3 top-right LED dashes
-    let dot_pad = h * 0.55 + 5.0;
-    let max_half = ((right_limit - rect.center().x) - dot_pad)
-        .min(rect.width() * 0.39)
-        .max(28.0);
-    let w = g.size().x.min(max_half * 2.0);
-    let center = pos2(rect.center().x, rect.top() + h * 0.58);
-    let clip = Rect::from_center_size(center, vec2(w + 2., h * 1.28));
-    let extra = (g.size().x - w).max(0.);
-    let travel = extra / (h * 1.1).max(1.0);
+    let dot_pad = h * 0.94 + 1.;
+    let max_half = (right_limit - rect.center().x - dot_pad).min(rect.width() * 0.39);
+    if max_half <= 1. || !g.mesh_bounds.is_positive() {
+        return (rect.center().x, rect.center().x);
+    }
+    let w = g.mesh_bounds.width().min(max_half * 2.);
+    let center = pos2(rect.center().x, rect.top() + h * 0.82);
+    let clip = Rect::from_center_size(center, vec2(w + 4., h * 1.6));
+    let extra = (g.mesh_bounds.width() - w).max(0.);
+    let travel = extra / (h * 1.1).max(1.);
     let phase = (t % (2. * travel + 4.) - travel - 2.).abs();
-    let x = (travel + 1. - phase).max(0.).min(travel) * h * 1.1;
-    p.with_clip_rect(clip)
-        .galley(center - vec2(w * 0.5 + x, g.size().y * 0.5), g, ink);
+    let x = (travel + 1. - phase).clamp(0., travel) * h * 1.1;
+    let at = centered_ink(&g, center) + vec2(extra * 0.5 - x, 0.);
+    let title = p.with_clip_rect(clip);
+    bloom(&title, at, &g, neon_col, h * 0.16);
+    bloom(&title, at, &g, neon_col, h * 0.065);
+    title.galley(at, g.clone(), ink);
+    // Bright upper rim and a soft highlight sweeping across the visible title.
+    let mut top = clip;
+    top.max.y = center.y;
+    title.with_clip_rect(top).galley_with_override_text_color(at, g.clone(), mix(ink, Color32::WHITE, 0.48));
+    let shine = center + vec2(((t * 0.20).fract() - 0.5) * (w + 3. * h), 0.);
+    for width in [2.4, 1.6, 0.8] {
+        let band = Rect::from_center_size(shine, vec2(h * width, clip.height()));
+        title.with_clip_rect(band).galley_with_override_text_color(at, g.clone(), alpha(Color32::WHITE, 0.26));
+    }
 
     let gap = w * 0.5 + h * 0.58;
     for side in [-1., 1.] {
@@ -311,6 +383,37 @@ impl TabMotion {
             self.press += (sink - self.press) * h * 45.;
             self.light += ((over as u8 as f32) - self.light) * h * 36.;
         }
+    }
+}
+
+#[test]
+fn menu_heading_and_title_clear_the_frame() {
+    use music::view::MenuTextKind;
+    let ctx = egui::Context::default();
+    setup_console_fonts(&ctx);
+    let mut app = App::new(env::temp_dir().join("studio-menu-ink"));
+    app.menu = Menu::Home;
+    for (w, h, cols, rows) in [(360., 640., 55, 45), (800., 400., 72, 36), (500., 250., 52, 26)] {
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(w, h));
+        let frame = Frame::draw_gui(&app, cols, rows, 0.);
+        let cell = vec2(w / cols as f32, h / rows as f32);
+        let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+            let p = ui.painter();
+            let (slots, width, _) = popup_slot_centers(rect);
+            let limit = slots[0] - width * 0.5 - 6.;
+            let (left, right) = title(p, rect, &app, Color32::LIGHT_BLUE, 0., cell.y, limit);
+            assert!(right <= limit && left < right);
+            assert!((left + right - w).abs() < 0.001);
+            let header = frame.menu_text.iter().find(|l| l.kind == MenuTextKind::Heading).unwrap();
+            assert_eq!(header.text, "MENU CHÍNH");
+            assert!(frame.menu_text.iter().any(|l| l.kind == MenuTextKind::Navigation));
+            menu_line(p, header, Pos2::ZERO, cell, Color32::LIGHT_BLUE, false);
+            let g = p.layout_no_wrap(header.text.clone(), vietnam_font(cell.y * 1.22), Color32::WHITE);
+            let center = pos2(w * 0.5, cell.y * 2.5);
+            let bounds = g.mesh_bounds.translate(centered_ink(&g, center).to_vec2());
+            assert!(bounds.center().distance(center) < 0.01);
+            assert!(bounds.top() > 1.56 * cell.y && bounds.bottom() < 3.4 * cell.y);
+        });
     }
 }
 
@@ -374,7 +477,6 @@ pub fn popup_window_controls(
     let (centers, mod_w, slot_y) = popup_slot_centers(grid_rect);
     let max_rise = (mod_w * 1.02).clamp(16.5, 19.5);
     let theme = stage::neon(accent);
-    let colors = [rgb(0xffd78a), rgb(0x62f5be), rgb(0xff6865)];
     let breath = ctx.input(|i| (i.time * 2.5).sin() as f32);
 
     let (egui_pos, clicked, down) = ctx.input(|i| {
@@ -421,7 +523,7 @@ pub fn popup_window_controls(
         tab.advance(dt, over, hovered.is_some() && !over, down);
         let u = tab.lift.min(1.);
         let rise = (tab.lift * max_rise - tab.press).max(0.);
-        let neon_col = mix(theme, colors[i], (u * 0.78 + tab.light * 0.22).min(1.));
+        let neon_col = mix(theme, Color32::WHITE, 0.12 * u + 0.12 * tab.light);
         let bright_core = mix(neon_col, Color32::WHITE, 0.78);
         let left = cx - half_w;
         let right = cx + half_w;

@@ -270,9 +270,9 @@ pub fn settings(ui: &mut egui::Ui, a: &mut App, open: &mut bool, draft: &mut Opt
             let color = lyric_color(a, a.theme().map_or(Color32::LIGHT_BLUE, |th| rgb(th.colors[1])), t, 0.);
             for k in -2..=2 {
                 let y = middle + k as f32*g;
-                p.line_segment([pos2(r.left(), y), pos2(r.right(), y)], Stroke::new(1., alpha(color, 0.4)));
+                draw_vignette_staff_line(&p, r.left(), r.right(), y, neon(accent), None);
             }
-            draw_treble_clef(&p, r.left()+18., middle, g, color);
+            draw_treble_clef(&p, r.left()+18., middle, g, neon(accent));
             let family = lyric_family(a);
             let step = (r.width() - 38.) / 6.;
             for (i, word) in ["Cùng", "nghe", "nhạc", "mỗi", "ngày", "nhé"].iter().enumerate() {
@@ -857,6 +857,9 @@ fn symbol(p: &Painter, ch: char, point: Pos2, height: f32, anchor: Vec2, color: 
     let sample = layout(48.);
     let glyph = layout((48. * height / sample.mesh_bounds.height().max(1.)).max(2.));
     let start = point - glyph.mesh_bounds.min.to_vec2() - glyph.mesh_bounds.size() * anchor;
+    if height >= 5. {
+        glass::bloom(p, start, &glyph, neon(color), (height * 0.065).clamp(0.8, 2.6));
+    }
     p.galley(start,glyph,color);
 }
 fn draw_treble_clef(p: &Painter, cx:f32, middle:f32, gap:f32, color:Color32) {
@@ -868,6 +871,7 @@ fn draw_musical_note(p:&Painter, pos:Pos2, rad:f32, gap:f32, dur:f32, color:Colo
     if dur < 1.35 {
         let base = pos + vec2(rad*0.87,0.);
         let tip = base-vec2(0.,1.85*gap);
+        p.line_segment([base,tip], Stroke::new((rad * 0.55).max(2.6), alpha(neon(color), 0.16)));
         p.line_segment([base,tip],Stroke::new((rad*0.21).max(1.),color));
         if dur < 0.50 {
             let flag = if dur < 0.28 { '\u{e242}' } else { '\u{e240}' };
@@ -1065,6 +1069,8 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
     let pulse = if a.playing() && a.reactive() { a.pulse().clamp(0.0, 1.0) } else { 0.0 };
     let hi_gfx = quality(a) > 0;
     let staff_bg = background(a);
+    let staff_ink = neon(c);
+    let clef_color = mix(staff_ink, Color32::WHITE, 0.35 + pulse * 0.2);
 
     for j in 0..rows {
         let top = r.top() + row * j as f32;
@@ -1074,9 +1080,8 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             // Draw empty vignette staff lines if fewer notes than rows
             for k in 0..lines {
                 let y = middle - half + gap * k as f32;
-                draw_vignette_staff_line(&p, r.left(), r.right(), y, base, None);
+                draw_vignette_staff_line(&p, r.left(), r.right(), y, staff_ink, None);
             }
-            let clef_color = mix(base, Color32::WHITE, 0.35);
             draw_treble_clef(&p, r.left() + clef_w * 0.48, middle, gap, clef_color);
             continue;
         };
@@ -1092,8 +1097,8 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             let w = layout.widths[index];
             let n = &notes[index];
             if now >= n.at && now < n.end {
-                let spot_col = neon(lyric_color(a, c, now.min(n.end), index as f32));
-                active_spot = Some((scan_x + w * 0.5, spot_col));
+                let phase = ((now - n.at) / (n.end - n.at).max(0.14)).clamp(0., 1.);
+                active_spot = Some((scan_x + w * phase, mix(staff_ink, Color32::WHITE, 0.24 + pulse * 0.35)));
             }
             scan_x += w;
         }
@@ -1101,17 +1106,16 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
         // 5 vignette staff lines + active playhead spotlight glow
         for k in 0..lines {
             let y = middle - half + gap * k as f32;
-            draw_vignette_staff_line(&p, r.left(), r.right(), y, base, active_spot);
+            draw_vignette_staff_line(&p, r.left(), r.right(), y, staff_ink, active_spot);
         }
 
         // Vẽ khóa Sol vector ở đầu mỗi khuôn nhạc + hào quang nhẹ theo nhịp
         let clef_cx = r.left() + clef_w * 0.48;
-        let clef_color = mix(base, Color32::WHITE, 0.38);
         if hi_gfx {
             p.circle_filled(
                 pos2(clef_cx, middle),
                 gap * (1.8 + pulse * 0.35),
-                alpha(neon(base), 0.08 + pulse * 0.05),
+                alpha(staff_ink, 0.08 + pulse * 0.05),
             );
         }
         draw_treble_clef(&p, clef_cx, middle, gap, clef_color);
@@ -1189,8 +1193,8 @@ fn draw_vignette_staff_line(
         return;
     }
     let mut stops: Vec<(f32, Color32)> = Vec::with_capacity(8);
-    let edge_fade = (w * 0.09).clamp(8.0, 32.0);
-    let line_col = alpha(base, 0.38);
+    let edge_fade = (w * 0.09).clamp(8.0, 32.0).min(w * 0.45);
+    let line_col = alpha(mix(base, Color32::WHITE, 0.22), 0.66);
     let end_col = alpha(base, 0.04);
 
     stops.push((left, end_col));
@@ -1206,7 +1210,7 @@ fn draw_vignette_staff_line(
             if s2 > s0 + 2.0 {
                 let s1 = sx.max(s0 + 0.5).min(s2 - 0.5);
                 stops.push((s0, line_col));
-                stops.push((s1, alpha(mix(scol, Color32::WHITE, 0.35), 0.84)));
+                stops.push((s1, mix(scol, Color32::WHITE, 0.58)));
                 stops.push((s2, line_col));
             }
         }
@@ -1216,14 +1220,19 @@ fn draw_vignette_staff_line(
     stops.push((right, end_col));
 
     let mut mesh = egui::Mesh::default();
-    let half_h = 0.55;
+    // The core and both translucent glow bands share the same horizontal fade.
+    let profile = [(-3.6, 0.), (-1.2, 0.17), (-0.5, 1.), (0.5, 1.), (1.2, 0.17), (3.6, 0.)];
+    let stride = profile.len() as u32;
     for (i, &(x, col)) in stops.iter().enumerate() {
-        mesh.colored_vertex(pos2(x, y - half_h), col);
-        mesh.colored_vertex(pos2(x, y + half_h), col);
+        for (dy, strength) in profile {
+            mesh.colored_vertex(pos2(x, y + dy), col.gamma_multiply(strength));
+        }
         if i > 0 {
-            let b = ((i - 1) * 2) as u32;
-            mesh.add_triangle(b, b + 1, b + 2);
-            mesh.add_triangle(b + 1, b + 3, b + 2);
+            let start = (i - 1) as u32 * stride;
+            for b in start..start + stride - 1 {
+                mesh.add_triangle(b, b + 1, b + stride);
+                mesh.add_triangle(b + 1, b + stride + 1, b + stride);
+            }
         }
     }
     p.add(mesh);

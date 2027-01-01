@@ -1205,6 +1205,8 @@ impl Studio {
                             painter.rect_filled(r.translate(Vec2::new(0., offset * cell_h)).shrink(0.6),
                                 (cell_h * 0.24) as u8, alpha(accent, 0.12 * offset.abs()));
                             opacity -= 0.24 * offset.abs();
+                            painter.rect_stroke(r.shrink(0.5), (cell_h * 0.24) as u8,
+                                Stroke::new(1., alpha(stage::neon(accent), 0.75)), egui::StrokeKind::Inside);
                         }
                         painter.rect_filled(r.shrink(0.6), (cell_h*0.24) as u8, alpha(rgb(bg), opacity));
                         x = x_end;
@@ -1293,6 +1295,10 @@ impl Studio {
                 for y in 0..rows {
                     let cy = origin.y + y as f32 * cell_h + cell_h * 0.5;
                     let row_base = y * cols;
+                    let menu_line = frame.menu_text.iter().find(|line| line.row == y);
+                    if let Some(line) = menu_line {
+                        glass::menu_line(&painter, line, origin, self.last_cell, accent, frame.selected_row == Some(y));
+                    }
                     let in_wave_row =
                         replace_wave_with_gpu && y >= wave_top && y < wave_top + wave_rows;
 
@@ -1302,6 +1308,7 @@ impl Studio {
                             continue;
                         }
                         if y == 0 && title_gap.is_some() { continue; }
+                        if menu_line.is_some_and(|line| (2..line.end).contains(&x)) { continue; }
                         let (ch, c) = frame.cells[row_base + x];
                         if ch == '\0' || ch == ' ' {
                             continue;
