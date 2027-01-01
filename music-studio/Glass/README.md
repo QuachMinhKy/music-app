@@ -14,7 +14,9 @@ Ký hiệu nhạc dùng [Bravura](https://github.com/steinbergmedia/bravura) và
 - Ở khung dọc 9:16 có khuông nhạc, khoảng 60% phía trên dành cho tên bài, khuông và lời. Phần dưới có sóng nhạc, tua, âm lượng và nút phát. Chế độ chỉ lời vẫn dùng toàn màn hình.
 
 - Trong F10, chọn Giao diện để xem bảng màu của 20 mẫu hoặc trở về Tùy chỉnh. 12 mẫu mới giữ âm thanh nguyên bản. Đổi giao diện không thay đổi font đã chọn.
-- Chọn Font lời hát trong F10 để xem thử tiếng Việt trên nền giao diện và đổi chữ trên khuông nhạc hoặc ở chế độ Lời hát mượt. Chế độ cổ điển giữ font đơn cách. Studio tích hợp 22 font Google Fonts, kèm giấy phép OFL trong thư mục fonts của dự án.
+- Chọn **Font lyric & menu** trong F10 để đồng bộ chữ trên khuông nhạc, lời hát mượt, tiêu đề, menu, tìm kiếm và thời gian phát. Lời hát cổ điển vẫn dùng font đơn cách. Khóa Sol và nốt trên khuông dùng Bravura.
+- Mở **F10 → Màu sắc & kính · theo giao diện** để chỉnh đậm nhạt, độ bão hòa, cường độ neon, độ lan ánh sáng và độ trong của các bảng kính. Mỗi giao diện có bộ giá trị riêng trong `theme_looks`. Nút khôi phục chỉ đặt lại năm thanh này của giao diện đang xem. Chỉnh riêng viền và sắc nền vẫn hoạt động độc lập.
+- Đồ họa Thấp dùng hiệu ứng nhẹ. Vừa dùng Bloom GPU và làm mờ kính khi có nền động. Cao và Ultra tăng độ phân giải hiệu ứng. Glass tự chuyển sang cách vẽ nhẹ nếu không khởi tạo được bộ hiệu ứng OpenGL.
 - Độ cao nảy chữ và nốt nhận giá trị từ 0 đến 4×, ví dụ 2,75. Biên độ thực tế phụ thuộc vào khoảng trống của từng hàng.
 
 - F10 mở và đóng thiết lập Studio. Escape đóng bảng. Khi bảng mở, phím điều khiển bài hát tạm ngưng để tránh thao tác nhầm.
@@ -32,6 +34,8 @@ Ký hiệu nhạc dùng [Bravura](https://github.com/steinbergmedia/bravura) và
 Glass đọc studio-config.json của Studio khi chưa có thiết lập riêng, sau đó lưu thay đổi vào studio-glass.json cạnh config.json. Hai bản dùng chung thư viện nhạc, favorites.txt và lyric-offsets.json. Thay đổi dữ liệu này ở một bản cũng áp dụng cho bản kia.
 
 ## Phát triển
+
+Trong PowerShell tại thư mục Glass, chạy `./music-glass.exe --bench-glass | Out-Host` để thử 4 mức đồ họa ở 60, 90, 120 và 144 FPS. Bài đo dùng cửa sổ ẩn, dữ liệu mẫu và vùng vẽ 405×720. Mỗi lượt bỏ qua 8 khung đầu rồi đo 60 khung, gồm thời gian chờ GPU hoàn tất. Kết quả không gồm phát âm thanh, VSync hay tốc độ quét màn hình. Nếu cần kiểm tra hình ảnh, thêm `--capture` sau `--bench-glass` để ghi hai khung BGRA từ dưới lên trong thư mục `target` có sẵn.
 
 Trong PowerShell chạy .\build.ps1 -Test để kiểm tra và .\build.ps1 để tạo bản phát hành. Script dùng bộ Rust và thư viện ngoại tuyến trong thư mục music-rust bên cạnh. File thực thi không cần bộ biên dịch. Giữ hai thư viện liên kết trong target/native nếu dọn bộ nhớ đệm Cargo.
 

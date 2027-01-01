@@ -1,5 +1,9 @@
 #![windows_subsystem = "windows"]
 mod stage;
+mod appearance;
+mod benchmark;
+mod post;
+use appearance::Look;
 mod icons;
 mod glass;
 mod dialogs;
@@ -21,7 +25,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TOP_CAM_HEADROOM: f32 = 21.0;
+const TOP_CAM_HEADROOM: f32 = 36.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -319,6 +323,7 @@ struct Studio {
     hwnd: isize,
     last_rgn_key: Option<RgnCacheKey>,
     backdrop: Option<Arc<glass::Backdrop>>,
+    post: Option<Arc<post::Gpu>>,
     app: App,
     start: Instant,
     last_frame: Instant,
@@ -352,6 +357,7 @@ impl Studio {
             last_rgn_key: None,
             app,
             backdrop: None,
+            post: None,
             start: now,
             last_frame: now,
             last_grid_rect: Rect::NOTHING,
@@ -1000,9 +1006,9 @@ impl Studio {
             if self.last_grid_rect.is_positive() {
                 let (centers, mod_w, slot_y) = glass::popup_slot_centers(self.last_grid_rect);
                 let in_popup = (0..3).any(|i| {
-                    (pos.x - centers[i]).abs() <= mod_w * 0.5 + 2.5
-                        && pos.y >= (slot_y - 24.0).max(0.0)
-                        && pos.y <= slot_y + 11.0
+                    (pos.x - centers[i]).abs() <= mod_w * 0.5 + 4.
+                        && pos.y >= (slot_y - TOP_CAM_HEADROOM).max(0.0)
+                        && pos.y <= slot_y + (self.tabs[i].lift * 30. + 4.).max(14.)
                 });
                 if in_popup {
                     return;
@@ -1039,7 +1045,11 @@ impl Studio {
 }
 
 impl eframe::App for Studio {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.; 4]
+    }
     fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        if let (Some(fx), Some(gl)) = (self.post.take(), gl) { fx.release(gl); }
         if let (Some(fx),Some(gl)) = (self.backdrop.take(),gl) { fx.release(gl); }
     }
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -1097,11 +1107,9 @@ impl Studio {
 
         let default_bg = stage::background(&self.app);
         let original_bg = self.app.preview_theme().map(|theme| theme.colors[0]);
-        let accent = self
-            .app
-            .preview_theme()
-            .map(|t| rgb(t.colors[1]))
-            .unwrap_or_else(|| Color32::from_rgb(110, 165, 255));
+        let look = Look::read(&self.app);
+        let accent = look.accent(&self.app);
+        post::begin(&ctx, &self.app, look, self.post.clone());
         let pulse = if self.app.playing() && self.app.reactive() {
             self.app.pulse().clamp(0.0, 1.0)
         } else {
@@ -1116,7 +1124,7 @@ impl Studio {
         let maximized = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
 
         egui::CentralPanel::default()
-            .frame(EguiFrame::new().fill(default_bg))
+            .frame(EguiFrame::new().fill(if maximized { default_bg } else { Color32::TRANSPARENT }))
             .show(ui, |ui| {
                 let area = ui.available_rect_before_wrap();
                 let painter = ui.painter_at(area);
@@ -1150,10 +1158,13 @@ impl Studio {
                 self.last_cell = Vec2::new(cell_w, cell_h);
 
                 let chassis = glass::chassis(grid_rect);
+                if !maximized {
+                    painter.rect_filled(grid_rect, (glass::corner_radius(chassis) + 1.2).round() as u8, default_bg);
+                }
 
                 let bg_mode = self.app.cfg["studio_bg"].as_u64().unwrap_or(0);
                 let has_shader = {
-                    let shader = self.backdrop.as_ref().filter(|_| bg_mode != 0);
+                    let shader = self.backdrop.as_ref().filter(|_| bg_mode != 0 && stage::value(&self.app, "studio_light") > 0.);
                     if let Some(fx) = shader {
                         fx.paint(&painter, area, grid_rect, accent, elapsed, pulse + bass*0.35, stage::value(&self.app, "studio_light"));
                     }
@@ -1204,11 +1215,11 @@ impl Studio {
                             let offset = (y_anim - y as f32).clamp(-1., 1.);
                             painter.rect_filled(r.translate(Vec2::new(0., offset * cell_h)).shrink(0.6),
                                 (cell_h * 0.24) as u8, alpha(accent, 0.12 * offset.abs()));
-                            opacity -= 0.24 * offset.abs();
+                            opacity = 0.52 - 0.24 * offset.abs();
                             painter.rect_stroke(r.shrink(0.5), (cell_h * 0.24) as u8,
                                 Stroke::new(1., alpha(stage::neon(accent), 0.75)), egui::StrokeKind::Inside);
                         }
-                        painter.rect_filled(r.shrink(0.6), (cell_h*0.24) as u8, alpha(rgb(bg), opacity));
+                        painter.rect_filled(r.shrink(0.6), (cell_h*0.24) as u8, alpha(look.adjust(rgb(bg), true), opacity));
                         x = x_end;
                     }
                 }
@@ -1289,7 +1300,9 @@ impl Studio {
 
                 // ── Layer 6: Original CMD Foreground Glyphs + soft neon halo on bold lyrics (restored 100%!) ──
                 let font_size = (cell_h * 0.80).min(cell_w * 1.56).max(3.0);
-                let mono = FontId::monospace(font_size);
+                let grid_font = FontId::monospace(font_size);
+                let menu_font = post::font(&painter, font_size);
+                let mut last_ink = None;
                 let mut buf = [0u8; 4];
 
                 for y in 0..rows {
@@ -1325,7 +1338,17 @@ impl Studio {
                             0.0
                         };
                         let cx = origin.x + (x as f32 + if wide { 1.0 } else { 0.5 }) * cell_w + sb_nudge;
-                        let col = rgb(c);
+                        let glyph_font = if self.app.menu != Menu::Closed && ch.is_alphanumeric() {
+                            &menu_font
+                        } else { &grid_font };
+                        let col = match last_ink {
+                            Some((prev, color)) if prev == c => color,
+                            _ => {
+                                let color = look.adjust(rgb(c), false);
+                                last_ink = Some((c, color));
+                                color
+                            }
+                        };
                         let is_bold = c & BOLD_FLAG != 0;
                         let s = ch.encode_utf8(&mut buf);
 
@@ -1343,7 +1366,7 @@ impl Studio {
                                 Pos2::new(cx + 0.55, cy),
                                 Align2::CENTER_CENTER,
                                 &*s,
-                                mono.clone(),
+                                glyph_font.clone(),
                                 col,
                             );
                         }
@@ -1351,7 +1374,7 @@ impl Studio {
                             Pos2::new(cx, cy),
                             Align2::CENTER_CENTER,
                             &*s,
-                            mono.clone(),
+                            glyph_font.clone(),
                             col,
                         );
                     }
@@ -1379,6 +1402,10 @@ impl Studio {
                     os_cursor,
                     &mut self.tabs,
                 );
+                if self.app.active_border_idx() != 9 && !(self.app.lyrics_only && self.app.menu == Menu::Closed) {
+                    post::rim(&painter, chassis, glass::corner_radius(chassis), accent, Some(&top_gaps));
+                }
+                post::bloom(&painter, area, pulse);
                 self.update_window_region(area, grid_rect, &tab_rects, maximized);
 
                 if let Some(cmd) = win_cmd {
@@ -1502,7 +1529,7 @@ impl Studio {
                 return;
             }
 
-            let tab_d = (2. * (glass::TAB_RADIUS as f32 + 2.) * sx.min(sy)).round().max(6.0) as i32;
+            let tab_d = (2. * (glass::TAB_RADIUS + glass::TAB_MARGIN) * sx.min(sy)).round().max(6.0) as i32;
             for &(tx0, ty0, tx1, ty1) in &phys_tabs {
                 if tx1 > tx0 && ty1 > ty0 {
                     let tab_rgn = CreateRoundRectRgn(tx0, ty0, tx1 + 1, ty1 + 1, tab_d, tab_d);
@@ -1577,7 +1604,7 @@ impl Studio {
                 if let Some((dir, icon)) = resize {
                     ctx.set_cursor_icon(icon);
                     let point = chassis.shrink(2.).clamp(p);
-                    let ink = self.app.preview_theme().map_or(Color32::LIGHT_BLUE, |th| rgb(th.colors[1]));
+                    let ink = Look::read(&self.app).accent(&self.app);
                     let overlay = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("resize_hint")));
                     for (radius, strength) in [(13., 0.06), (8., 0.10), (4., 0.16)] {
                         overlay.circle_filled(point, radius, alpha(ink, strength));
@@ -1681,6 +1708,9 @@ fn setup_console_fonts(ctx: &egui::Context) {
             .or_default()
             .insert(0, "segoe_ui".into());
     }
+    if fonts.font_data.contains_key("segoe_symbol") {
+        fonts.families.entry(FontFamily::Proportional).or_default().push("segoe_symbol".into());
+    }
     for &(name, bytes) in LYRIC_FONTS {
         fonts.font_data.insert(name.into(), Arc::new(FontData::from_static(bytes)));
         let mut faces = fonts.families[&FontFamily::Proportional].clone();
@@ -1693,6 +1723,9 @@ fn setup_console_fonts(ctx: &egui::Context) {
 }
 
 fn main() -> eframe::Result<()> {
+    if env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--bench-glass")) {
+        return benchmark::run();
+    }
     let app_probe = App::new(root());
     let initial_size = window_os_size(&app_probe);
 
@@ -1700,6 +1733,7 @@ fn main() -> eframe::Result<()> {
         viewport: egui::ViewportBuilder::default()
             .with_title("Music Studio Glass")
             .with_decorations(false)
+            .with_transparent(true)
             .with_inner_size(initial_size)
             .with_min_inner_size([320.0, 260.0]),
         renderer: eframe::Renderer::Glow,
@@ -1716,6 +1750,8 @@ fn main() -> eframe::Result<()> {
                 }
             }
             studio.backdrop = cc.gl.as_ref().and_then(|gl| glass::Backdrop::new(gl).ok()).map(Arc::new);
+            studio.post = cc.gl.as_ref().and_then(|gl| post::Gpu::new(gl)
+                .map_err(|err| eprintln!("Glass GPU: {err}")).ok()).map(Arc::new);
             Ok(Box::new(studio))
         }),
     )
@@ -1791,7 +1827,9 @@ fn local_song_controls_and_jobs() {
             a.poll_job();
         }
     };
-    click(&mut a, 8, 5);
+    let home = Frame::draw_gui(&a, 41, 36, 0.);
+    let add = home.menu_text.iter().find(|line| line.text.contains("Thêm bài hát")).unwrap();
+    click(&mut a, 8, add.row);
     assert!(std::mem::take(&mut a.import_requested));
     a.menu = Menu::Songs;
     click(&mut a, 8, 9);
@@ -2043,6 +2081,45 @@ fn navigation_with_stationary_mouse() {
 
 
 #[test]
+fn grouped_menu_actions_and_saved_tones() {
+    let dir = env::temp_dir().join(format!("glass-groups-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let mut a = App::new(dir.clone());
+    a.cfg["menu_sfx"] = false.into();
+    assert_eq!(a.action_id(a.cursor), 0);
+    assert_eq!([0, 1, 2].map(|i| a.strength(i)), [60, 40, 70]);
+    let focus = |a: &mut App, id| {
+        a.cursor = (0..a.items().len()).find(|&row| a.action_id(row) == id).unwrap();
+    };
+    for group in 26..31 {
+        focus(&mut a, group);
+        a.action(Action::Left);
+        assert_eq!(a.action_id(a.cursor), group);
+    }
+    assert_eq!(a.items().len(), 7);
+    for group in 26..31 {
+        focus(&mut a, group);
+        a.action(Action::Ok);
+    }
+    let mut ids: Vec<_> = (0..a.items().len()).map(|i| a.action_id(i)).collect();
+    ids.sort();
+    assert_eq!(ids, (0..31).collect::<Vec<_>>());
+    focus(&mut a, 26);
+    a.action(Action::Ok);
+    focus(&mut a, 8);
+    a.action(Action::Ok);
+    assert!(a.menu == Menu::Themes);
+    a.action(Action::Back);
+    assert_eq!(a.action_id(a.cursor), 8);
+    for id in 23..=25 {
+        focus(&mut a, id);
+        a.action(Action::Right);
+    }
+    let saved = App::new(dir);
+    assert_eq!([0, 1, 2].map(|i| saved.strength(i)), [65, 45, 75]);
+}
+
+#[test]
 fn glass_music_symbols() {
     let ctx=egui::Context::default();
     setup_console_fonts(&ctx);
@@ -2106,6 +2183,25 @@ fn popup_camera_window_buttons_slide_individually() {
         }, |ui| s.render(ui));
     }
     assert_eq!(s.tabs[2].lift, 0.);
+}
+
+#[test]
+fn glass_classic_effects_leave_lyrics_transparent() {
+    let dir = env::temp_dir().join(format!("glass-ink-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("song.lrc"), "[00:00.00]Kiểm tra chữ có dấu\n[00:04.00]Câu tiếp").unwrap();
+    let mut a = App::new(dir.clone());
+    a.lines = music::library::lyrics(&dir.join("song.mp3"), &dir);
+    a.menu = Menu::Closed;
+    a.lyrics_only = true;
+    a.cfg["studio_lyrics"] = false.into();
+    a.cfg["theme"] = serde_json::Value::Null;
+    a.pos = 1.25;
+    for &(id, _) in a.effects() {
+        a.cfg["effect_id"] = id.into();
+        let frame = Frame::draw_gui(&a, 72, 36, 1.25);
+        assert!((0..72 * 36).all(|i| frame.bg_at(i) == 0), "{id}");
+    }
 }
 
 #[test]

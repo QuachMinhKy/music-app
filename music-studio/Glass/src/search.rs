@@ -6,6 +6,8 @@ pub fn id() -> egui::Id { egui::Id::unique("studio_song_query") }
 
 pub fn draw(ui: &mut egui::Ui, a: &mut App, grid: Rect, cell: Vec2,
             accent: Color32, bg: Color32, options: bool) {
+    let family = stage::lyric_family(a);
+    let font = |size| FontId::new(size, family.clone());
     let h = cell.y;
     let width = grid.width() - 4. * cell.x;
     let row = |y: f32, height: f32| Rect::from_center_size(
@@ -19,11 +21,11 @@ pub fn draw(ui: &mut egui::Ui, a: &mut App, grid: Rect, cell: Vec2,
     let radius = (h * 0.5) as u8;
     p.rect_filled(row(4.87, 5.93), radius, bg);
     p.text(header.left_center() + vec2(0.32*h, 0.), Align2::LEFT_CENTER,
-        "‹  Thư viện nhạc", FontId::proportional(small * 1.2), fg);
+        "‹  Thư viện nhạc", font(small * 1.2), fg);
     let count = a.filtered_songs().len();
     let status = if count == 0 { "Không tìm thấy".to_string() } else { format!("{count} bài") };
     p.text(header.right_center() - vec2(h*0.32, 0.), Align2::RIGHT_CENTER,
-        status, FontId::proportional(small), accent);
+        status, font(small), accent);
     let focused = ui.memory(|m| m.has_focus(id()));
     p.rect_filled(field, radius, mix(bg, accent, 0.11));
     p.rect_stroke(field, radius, Stroke::new(1.3, alpha(accent, if focused { 0.95 } else { 0.46 })),
@@ -34,7 +36,7 @@ pub fn draw(ui: &mut egui::Ui, a: &mut App, grid: Rect, cell: Vec2,
     let edit = ui.place(area, egui::TextEdit::singleline(&mut a.song_query)
         .id(id()).char_limit(128).interactive(!options).frame(EguiFrame::NONE)
         .desired_width(area.width()).align(Align2::LEFT_CENTER)
-        .font(FontId::proportional(small*1.06)).text_color(fg)
+        .font(font(small*1.06)).text_color(fg)
         .hint_text(egui::RichText::new("Tìm tên bài hát, ca sĩ…").color(alpha(fg, 0.65))));
     if edit.changed() { a.reset_song_results(); }
     if !a.song_query.is_empty() {
@@ -65,7 +67,7 @@ pub fn draw(ui: &mut egui::Ui, a: &mut App, grid: Rect, cell: Vec2,
         p.rect_filled(rect, 255, if selected { accent } else {
             mix(bg, accent, if hit.hovered() { 0.22 } else { 0.09 })
         });
-        p.text(rect.center(), Align2::CENTER_CENTER, title, FontId::proportional(small),
+        p.text(rect.center(), Align2::CENTER_CENTER, title, font(small),
             if selected { bg } else { fg });
     }
 }

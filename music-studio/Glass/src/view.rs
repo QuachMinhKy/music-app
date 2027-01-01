@@ -27,7 +27,7 @@ pub struct MenuText {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum MenuTextKind { Heading, Item, Navigation }
+pub enum MenuTextKind { Heading, Group, Setting, Item, Navigation, Caption }
 
 pub struct Frame {
     // Seek row, play column and optional volume track (row, start, end).
@@ -1030,8 +1030,12 @@ impl Frame {
             }
         }
     }
-    fn live_lyrics(&mut self, a: &App, t: f32, bottom: usize) {
+    fn live_lyrics(&mut self, a: &App, t: f32, bottom: usize, gui: bool) {
         self.lyrics(a, t, bottom);
+        // Classic terminal effects paint individual cells. Glass keeps only their ink.
+        if gui {
+            self.bg[..self.w * bottom.min(self.h)].fill(0);
+        }
     }
     fn lyrics(&mut self, a: &App, t: f32, bottom: usize) {
         let (i, fill) = a.current();
@@ -1708,7 +1712,7 @@ impl Frame {
                     EFFECT_CATS.len()
                 );
                 self.center(3, &clip(&bar, w - 6), B | GOLD);
-            } else if a.menu == Menu::Home && (11..=14).contains(&a.cursor) {
+            } else if a.menu == Menu::Home && (11..=14).contains(&a.action_id(a.cursor)) {
                 self.panel(3, 2, w - 4, 0x0f2428);
                 self.text(2, 3, &" ".repeat(w - 4), DIM);
                 let summary = format!(
@@ -1722,14 +1726,15 @@ impl Frame {
             } else {
                 self.text(2, 3, &"─".repeat(w - 4), TRACK);
             }
-            if l.preview_y.is_none() && !(a.menu == Menu::Home && (11..=14).contains(&a.cursor)) {
+            if l.preview_y.is_none() && !(a.menu == Menu::Home && (11..=14).contains(&a.action_id(a.cursor))) {
                 self.text(2, l.status - 3, &"─".repeat(w - 4), TRACK);
             }
         }
         for (r, item) in items.iter().skip(start).take(count).enumerate() {
-            let i = start + r;
+            let row = start + r;
+            let i = a.action_id(row);
             let y = l.first + r;
-            let cur = i == a.cursor;
+            let cur = row == a.cursor;
             let enabled = if a.menu == Menu::Home {
                 match i {
                     5 => a.on("wave_enabled"),
@@ -1794,7 +1799,7 @@ impl Frame {
                     } else {
                         " ○"
                     }
-                } else if (a.menu == Menu::Home && matches!(i, 7 | 12..=14 | 16 | 18..=20))
+                } else if (a.menu == Menu::Home && matches!(i, 7 | 12..=14 | 16 | 18..=20 | 23..=25))
                     || (a.menu == Menu::Borders && i > 0) {
                     if cur {
                         "◄►"
@@ -1845,7 +1850,11 @@ impl Frame {
                     row: y,
                     end: if is_song { w - 12 } else { w - 2 - pad_r - mark_w },
                     text: label.clone(),
-                    kind: MenuTextKind::Item,
+                    kind: match a.menu {
+                        Menu::Home if i >= crate::app::FIRST_GROUP => MenuTextKind::Group,
+                        Menu::Home | Menu::Borders => MenuTextKind::Setting,
+                        _ => MenuTextKind::Item,
+                    },
                 });
             }
             let mut label = clip(
@@ -1884,7 +1893,7 @@ impl Frame {
         if let Some(py) = l.preview_y {
             self.stage_box(a, py, t);
         }
-        let i = a.cursor.min(items.len().saturating_sub(1));
+        let i = a.action_id(a.cursor.min(items.len().saturating_sub(1)));
         let desc = match a.menu {
             Menu::Home => match i {
                 0 => format!(
@@ -1920,7 +1929,9 @@ impl Frame {
                     "Phát bài đang chọn với các cài đặt đã lưu"
                 }
                 .into(),
-                _ => "Đóng CMD Music Player".into(),
+                22 => "Thoát Glass".into(),
+                23..=25 => "← → điều chỉnh 5% · F10 để xem trước và chỉnh từng 1%".into(),
+                _ => "Enter thu/mở nhóm · ← Thu gọn · → Mở rộng".into(),
             },
             _ if i == 0 => "Trở về menu cài đặt tổng hợp".into(),
             Menu::Themes if i == 1 => "Khôi phục kiểu riêng và âm thanh gốc".into(),
@@ -2033,8 +2044,14 @@ impl Frame {
             }
         } else {
             if l.status >= 6 {
+                let row = l.status - if l.status >= 9 { 2 } else { 1 };
+                if native_text && !desc.is_empty() {
+                    self.menu_text.push(MenuText {
+                        row, end: w - 2, text: desc.clone(), kind: MenuTextKind::Caption,
+                    });
+                }
                 self.center(
-                    l.status - if l.status >= 9 { 2 } else { 1 },
+                    row,
                     &clip(&desc, w.saturating_sub(6)),
                     HL,
                 );
@@ -2116,6 +2133,13 @@ impl Frame {
                 ),
                 HL,
             )
+        }
+        if gui && a.menu != Menu::Closed && !a.show_help && a.job.is_none() && a.song_modal == SongModal::None {
+            let text: String = self.cells[l.status*w+2..(l.status+1)*w-2].iter()
+                .map(|cell| cell.0).filter(|&ch| ch != '\0').collect();
+            self.menu_text.push(MenuText {
+                row: l.status, end: w - 2, text: text.trim().into(), kind: MenuTextKind::Caption,
+            });
         }
         self.put(3, l.top, '↑', if hover(3, l.top, 1) { HL } else { DIM });
         self.put(
@@ -2447,7 +2471,7 @@ impl Frame {
         let l = Layout::for_app(h, a);
         if a.lyrics_only && a.menu == Menu::Closed && !a.show_help {
             if a.job.is_none() && (with_ambience || !a.native_stage()) {
-                f.live_lyrics(a, t, h - 1);
+                f.live_lyrics(a, t, h - 1, !with_ambience);
             }
             if let Some((msg, at)) = &a.notice {
                 if at.elapsed().as_secs() < 3 {
@@ -2482,7 +2506,7 @@ impl Frame {
                 f.ambience(a, stage_bottom, t);
             }
             if with_ambience || !a.native_stage() {
-                f.live_lyrics(a, t, stage_bottom);
+                f.live_lyrics(a, t, stage_bottom, !with_ambience);
             }
         }
         if a.job.is_none() && a.song_modal != SongModal::None {

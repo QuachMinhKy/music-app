@@ -154,6 +154,7 @@ pub struct App {
     pub extended: bool,
     pub hover: Option<(usize, usize)>,
     home_cursor: usize,
+    expanded: [bool; 5],
     pub cfg: Value,
     pub audio: Audio,
     pub pos: f32,
@@ -195,7 +196,40 @@ fn flag(v: bool) -> &'static str {
         "Tắt"
     }
 }
+// Stable actions, independent of visible positions after folding.
+const GROUPS: [(&str, &[usize]); 5] = [
+    ("THƯ VIỆN NHẠC", &[0, 1]),
+    ("LYRIC", &[2, 7, 18, 23, 10, 6]),
+    ("KHUÔNG NHẠC", &[11, 12, 13, 14, 19, 24, 25]),
+    ("GIAO DIỆN & HIỆU ỨNG", &[8, 3, 4, 20, 5, 9]),
+    ("CÀI ĐẶT & HƯỚNG DẪN", &[15, 16, 17]),
+];
+pub const TONES: [(&str, &str, i32); 3] = [
+    ("waiting_strength", "Chữ lyric chờ", 60),
+    ("staff_strength", "Khuông nhạc", 40),
+    ("clef_strength", "Khóa Sol", 70),
+];
+pub const FIRST_GROUP: usize = 26;
+
 impl App {
+    pub fn strength(&self, index: usize) -> i32 {
+        let (key, _, default) = TONES[index];
+        self.cfg[key].as_i64().unwrap_or(default as i64).clamp(0, 100) as i32
+    }
+    fn home_rows(&self) -> impl Iterator<Item = usize> + '_ {
+        GROUPS.iter().enumerate().flat_map(|(g, &(_, ids))| {
+            std::iter::once(FIRST_GROUP + g)
+                .chain(ids.iter().copied().take(if self.expanded[g] { ids.len() } else { 0 }))
+        }).chain([21, 22])
+    }
+    pub fn action_id(&self, row: usize) -> usize {
+        if self.menu == Menu::Home {
+            self.home_rows().nth(row).unwrap_or(FIRST_GROUP)
+        } else {
+            row
+        }
+    }
+
     pub fn new(root: PathBuf) -> Self {
         let file = root.join("studio-glass.json");
         let config = fs::read_to_string(if file.exists() {
@@ -294,11 +328,12 @@ impl App {
             score,
             live_notes: vec![],
             menu: Menu::Home,
-            cursor: 0,
+            cursor: 1,
             scroll: 0,
             extended: false,
             hover: None,
-            home_cursor: 0,
+            home_cursor: 1,
+            expanded: [true, true, true, false, false],
             root,
             cfg,
             audio: Audio::new(),
@@ -1097,8 +1132,8 @@ impl App {
                 } else {
                     format!(" · {} chờ", self.queue.len())
                 };
-                return vec![
-                    format!("♪ Chọn bài hát ({} bài{q_tag})", self.songs.len()),
+                let mut labels = vec![
+                    format!("♪ Chọn bài hát: {} bài{q_tag}", self.songs.len()),
                     "+ Thêm bài hát (MP3 + Lyric)".into(),
                     format!("✦ Hiệu ứng Lyric: {}", EFFECTS[self.fx()].1),
                     format!(
@@ -1112,7 +1147,7 @@ impl App {
                     format!("≈ Sóng nhạc đa tầng: {}", state(self.on("wave_enabled"))),
                     format!("◆ Chỉ giữ hiệu ứng Lyric: {}", state(self.plain())),
                     format!(
-                        "≡ Kiểu chữ: {}",
+                        "≡ Kiểu hiển thị: {}",
                         if self.on("music_show_rest") {
                             "Quét music"
                         } else {
@@ -1125,9 +1160,9 @@ impl App {
                     ),
                     format!("↻ Tự đổi hiệu ứng qua bài: {}", state(self.auto_mix())),
                     format!("» Hiện câu sắp hát: {}", state(self.show_next_line())),
-                    format!("♫ Khuôn nhạc giả lập: {}", self.staff_label()),
-                    format!("♫ Số khung nhạc: {} khung", self.staff_rows()),
-                    format!("♫ Cỡ khung nhạc: {}", self.staff_size_label()),
+                    format!("♫ Hiện khuông nhạc: {}", self.staff_label()),
+                    format!("♫ Số khuông: {}", self.staff_rows()),
+                    format!("♫ Số dòng kẻ: {}", self.staff_size_label()),
                     format!("♪ Cỡ nốt nhạc: {}", self.note_size_label()),
                     format!("♪ Âm thanh Menu: {}", state(self.menu_sfx())),
                     format!("□ Kích thước khung ({}): {}", self.aspect_label(), self.window_label()),
@@ -1145,6 +1180,13 @@ impl App {
                     },
                     "× Thoát chương trình".into(),
                 ];
+                for (i, &(_, label, _)) in TONES.iter().enumerate() {
+                    labels.push(format!("◐ Độ đậm {}: {}%", label.to_lowercase(), self.strength(i)));
+                }
+                for (g, (title, _)) in GROUPS.iter().enumerate() {
+                    labels.push(format!("{} {title}", if self.expanded[g] { "▼" } else { "▶" }));
+                }
+                return self.home_rows().map(|id| std::mem::take(&mut labels[id])).collect();
             }
             Menu::Songs => {
                 let indices = self.filtered_songs();
@@ -1608,9 +1650,15 @@ impl App {
         }
     }
     fn select(&mut self) {
-        let i = self.cursor;
+        let i = self.action_id(self.cursor);
         if self.menu == Menu::Home {
-            self.home_cursor = i;
+            self.home_cursor = self.cursor;
+            if i >= FIRST_GROUP {
+                let g = i - FIRST_GROUP;
+                self.expanded[g] = !self.expanded[g];
+                self.sfx(Sfx::Select);
+                return;
+            }
         }
         if self.menu != Menu::Home && i == 0 {
             self.sfx(Sfx::Back);
@@ -1693,7 +1741,7 @@ impl App {
                         self.cfg["lyric_color"] = json!(id);
                         self.notice(format!("Màu chữ Lyric: {name}"));
                     }
-                    19 | 20 => { self.step_home_option(1); return; }
+                    19 | 20 | 23..=25 => { self.step_home_option(1); return; }
                     21 => {
                         self.sfx(Sfx::Select);
                         self.menu = Menu::Closed;
@@ -2286,14 +2334,27 @@ impl App {
         }
     }
     fn step_home_option(&mut self, dir: i32) -> bool {
-        match self.cursor {
+        let id = self.action_id(self.cursor);
+        match id {
+            FIRST_GROUP.. => {
+                self.expanded[id - FIRST_GROUP] = dir > 0;
+                true
+            }
+            23..=25 => {
+                let idx = id - 23;
+                let value = self.strength(idx) + dir * 5;
+                self.cfg[TONES[idx].0] = json!(if value > 100 { 0 } else if value < 0 { 100 } else { value });
+                self.sfx(Sfx::Select);
+                self.save();
+                true
+            }
             19 | 20 => {
-                let (key, current) = if self.cursor == 19 {
+                let (key, current) = if id == 19 {
                     ("bounce_height", self.bounce_height())
                 } else {
                     ("studio_speed", self.particle_speed())
                 };
-                let steps = if self.cursor == 19 { (MAX_BOUNCE * 4.) as i32 + 1 } else { 9 };
+                let steps = if id == 19 { (MAX_BOUNCE * 4.) as i32 + 1 } else { 9 };
                 let next = ((current * 4.).round() as i32 + dir).rem_euclid(steps);
                 self.cfg[key] = json!(next as f32 / 4.);
                 self.sfx(Sfx::Select);

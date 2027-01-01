@@ -1,6 +1,6 @@
 use super::*;
 use eframe::glow::{self, HasContext};
-use egui::{pos2, vec2, CornerRadius, Painter};
+use egui::{pos2, vec2, Painter};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WindowCmd {
@@ -10,8 +10,8 @@ pub enum WindowCmd {
 }
 
 pub struct Backdrop {
-    program: glow::Program,
-    vao: glow::VertexArray,
+    pub(super) program: glow::Program,
+    pub(super) vao: glow::VertexArray,
     tint: Option<glow::UniformLocation>,
     params: Option<glow::UniformLocation>,
     bounds: Option<glow::UniformLocation>,
@@ -19,6 +19,9 @@ pub struct Backdrop {
 
 impl Backdrop {
     pub fn new(gl: &glow::Context) -> Result<Self, String> {
+        Self::compile(gl, include_str!("glass.frag"))
+    }
+    pub(super) fn compile(gl: &glow::Context, fragment: &str) -> Result<Self, String> {
         // Called only from the eframe creation callback with the context current.
         unsafe {
             let program = gl.create_program()?;
@@ -32,7 +35,7 @@ impl Backdrop {
                     gl_Position = vec4(uv*2.0-1.0,0.0,1.0);
                 }",
                 ),
-                (glow::FRAGMENT_SHADER, include_str!("glass.frag")),
+                (glow::FRAGMENT_SHADER, fragment),
             ];
             for (kind, src) in sources {
                 let shader = match gl.create_shader(kind) {
@@ -157,6 +160,7 @@ pub fn panel(p: &Painter, rect: Rect, bg: Color32, accent: Color32, radius: f32)
         return;
     }
     let round = (radius.round() as u8).max(4);
+    let clarity = post::panel(p, rect, radius);
     let neon_col = stage::neon(accent);
 
     // 1. Multi-layer soft ambient shadow
@@ -174,12 +178,12 @@ pub fn panel(p: &Painter, rect: Rect, bg: Color32, accent: Color32, radius: f32)
     // 2. Frosted translucent glass body (subtle vertical sheen via upper & main fill)
     let body_top = mix(bg, accent, 0.125);
     let body_bot = mix(bg, accent, 0.065);
-    p.rect_filled(rect, round, alpha(body_bot, 0.86));
+    p.rect_filled(rect, round, alpha(body_bot, 1. - clarity * 0.52));
     let sheen_h = (rect.height() * 0.42).min(48.0);
     if sheen_h > 4.0 {
         let top_band = Rect::from_min_size(rect.min, vec2(rect.width(), sheen_h));
         p.with_clip_rect(top_band)
-            .rect_filled(rect, round, alpha(body_top, 0.24));
+            .rect_filled(rect, round, alpha(body_top, 0.30 - clarity * 0.12));
     }
 
     // 3. Base neon border + diagonal top-left specular rim highlight
@@ -219,19 +223,17 @@ pub fn panel(p: &Painter, rect: Rect, bg: Color32, accent: Color32, radius: f32)
     }
 }
 
-fn vietnam_font(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name("Be Vietnam Pro SemiBold".into()))
-}
-
 // Center the visible ink, including accents, independently of font line spacing.
 fn centered_ink(g: &egui::Galley, center: Pos2) -> Pos2 {
     center - g.mesh_bounds.center().to_vec2()
 }
 
 pub fn bloom(p: &Painter, at: Pos2, g: &Arc<egui::Galley>, color: Color32, radius: f32) {
-    for i in 0..8 {
-        let delta = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
-        p.galley_with_override_text_color(at + delta * radius, g.clone(), alpha(color, 0.10));
+    let (samples, strength, scale) = post::halo(p);
+    if samples == 0 || strength <= 0. { return; }
+    for i in 0..samples {
+        let delta = Vec2::angled(i as f32 * std::f32::consts::TAU / samples as f32);
+        p.galley_with_override_text_color(at + delta * (radius * scale), g.clone(), alpha(color, strength));
     }
 }
 
@@ -244,26 +246,40 @@ pub fn menu_line(p: &Painter, line: &music::view::MenuText, origin: Pos2, cell: 
     let y = origin.y + (line.row as f32 + 0.5) * h;
     let center = pos2((left + right) * 0.5, y);
     let neon = stage::neon(accent);
-    let (size, max_height, ink) = match line.kind {
-        Heading => (1.22, 1.15, mix(neon, Color32::WHITE, 0.82)),
-        Navigation => (0.96, 0.93, mix(accent, Color32::WHITE, 0.68)),
-        Item => (1.0, 0.95, mix(accent, Color32::WHITE, if selected { 0.98 } else { 0.72 })),
+    let (size, ink) = match line.kind {
+        Heading => (1.22, mix(neon, Color32::WHITE, 0.82)),
+        Caption | Navigation => (0.88, mix(accent, Color32::WHITE, 0.65)),
+        Group => (0.94, neon),
+        Item | Setting => (0.94, mix(accent, Color32::WHITE, if selected { 0.98 } else { 0.76 })),
     };
-    let indent = if line.kind == Item { cell.x * 1.7 } else { 0. };
-    let width = (right - left - indent).max(1.);
-    let mut job = egui::text::LayoutJob::simple_singleline(line.text.clone(), vietnam_font(h * size), ink);
-    let measured = p.layout_job(job.clone());
-    let scale = (h * max_height / measured.mesh_bounds.height().max(1.))
-        .min(width / measured.size().x.max(1.)).min(1.);
-    job.sections[0].format.font_id.size *= if line.kind == Item { scale.max(0.88) } else { scale };
-    job.wrap.max_width = width;
-    job.wrap.max_rows = 1;
-    job.wrap.break_anywhere = true;
-    let g = p.layout_job(job);
+    let row = matches!(line.kind, Item | Setting | Group);
+    let indent = if row { cell.x * 1.7 } else { 0. };
+    let mut width = (right - left - indent).max(1.);
+    let layout = |text: &str, width: f32, ink| {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.into(), post::font(p, h * size), ink);
+        job.wrap.max_width = width.max(1.);
+        job.wrap.max_rows = 1;
+        job.wrap.break_anywhere = true;
+        p.layout_job(job)
+    };
+    let mut label = line.text.as_str();
+    if let (Setting, Some((name, value))) = (line.kind, label.split_once(": ")) {
+        label = name;
+        let value_ink = mix(neon, Color32::WHITE, 0.44);
+        let value = layout(value, width * 0.44, value_ink);
+        let mut at = centered_ink(&value, center);
+        at.x = right - value.mesh_bounds.right();
+        width -= value.size().x + cell.x;
+        p.galley(at, value, value_ink);
+    }
+    let g = layout(label, width, ink);
     if !g.mesh_bounds.is_positive() { return; }
     let mut at = centered_ink(&g, center);
-    if line.kind == Item {
-        at.x = left + indent;
+    if row {
+        at.x = left + indent - g.mesh_bounds.left();
+        if line.kind == Group {
+            p.galley(at + vec2(h * 0.035, 0.), g.clone(), ink);
+        }
         if selected {
             let mark = pos2(left + 0.55 * cell.x, y);
             p.circle_filled(mark, h * 0.29, alpha(neon, 0.20));
@@ -294,9 +310,9 @@ pub fn title(
     let neon_col = stage::neon(accent);
     let ink = mix(neon_col, Color32::WHITE, 0.55);
     let size = (h * 1.15).min(34.);
-    let mut g = p.layout_no_wrap(text.into(), vietnam_font(size), ink);
+    let mut g = p.layout_no_wrap(text.into(), post::font(p, size), ink);
     if g.mesh_bounds.height() > h * 1.22 {
-        g = p.layout_no_wrap(text.into(), vietnam_font(size * h * 1.22 / g.mesh_bounds.height()), ink);
+        g = p.layout_no_wrap(text.into(), post::font(p, size * h * 1.22 / g.mesh_bounds.height()), ink);
     }
 
     // Keep symmetric around rect.center().x while leaving clean room for the 3 top-right LED dashes
@@ -344,7 +360,80 @@ pub fn corner_radius(frame: Rect) -> f32 {
     (frame.width().min(frame.height()) * 0.045).clamp(0., 26.)
 }
 
-pub const TAB_RADIUS: u8 = 5;
+pub const TAB_RADIUS: f32 = 7.5;
+pub const TAB_MARGIN: f32 = 3.5;
+
+// A continuous U-shaped rim. Sample the same arc for all bands so the
+// translucent edge, neon stroke and body stay concentric at fractional DPI.
+fn tab_body(p: &Painter, rect: Rect, upward: bool, bg: Color32, neon: Color32) {
+    let aa = 0.72 / p.ctx().pixels_per_point().max(0.75);
+    let body = mix(bg, neon, 0.17);
+    let bands = [
+        (2.6, Color32::TRANSPARENT),
+        (aa, alpha(neon, 0.17)),
+        (-aa, mix(neon, Color32::WHITE, 0.18)),
+        (-1.45, neon),
+        (-1.45 - aa, body),
+    ];
+    let sign = if upward { 1. } else { -1. };
+    let cap = if upward { rect.top() } else { rect.bottom() };
+    let base = if upward { rect.bottom() } else { rect.top() };
+    let radius = TAB_RADIUS.min(rect.width() * 0.45).min(rect.height() * 0.95);
+    let mut mesh = egui::Mesh::default();
+    let stride = bands.len() as u32;
+    let mut section = |center: Pos2, normal: Vec2| {
+        let next = mesh.vertices.len() as u32;
+        for (offset, ink) in bands {
+            mesh.colored_vertex(center + normal * (radius + offset), ink);
+        }
+        if next != 0 {
+            for k in next..next + stride - 1 {
+                mesh.add_triangle(k - stride, k, k + 1);
+                mesh.add_triangle(k - stride, k + 1, k + 1 - stride);
+            }
+        }
+    };
+    let left = rect.left() + radius;
+    let right = rect.right() - radius;
+    section(pos2(left, base), vec2(-1., 0.));
+    for (x, start) in [(left, 0), (right, 16)] {
+        for step in start..=start + 16 {
+            let angle = step as f32 * std::f32::consts::PI / 32.;
+            section(pos2(x, cap + sign * radius), vec2(-angle.cos(), -sign * angle.sin()));
+        }
+    }
+    section(pos2(right, base), vec2(1., 0.));
+    let end = mesh.vertices.len() as u32;
+    for k in (2 * stride - 1..end - stride).step_by(stride as usize) {
+        mesh.add_triangle(stride - 1, k, k + stride);
+    }
+    p.add(mesh);
+}
+
+#[test]
+fn tab_edges_have_translucent_coverage() {
+    let ctx = egui::Context::default();
+    for scale in [1., 1.25, 1.5, 2.] {
+        ctx.set_pixels_per_point(scale);
+        let output = ctx.run_ui(Default::default(), |ui| {
+            for up in [false, true] {
+                tab_body(ui.painter(), Rect::from_min_size(pos2(5., 5.), vec2(30., 36.)),
+                    up, Color32::BLACK, Color32::LIGHT_BLUE);
+            }
+        });
+        let mut checked = 0;
+        for shape in output.shapes {
+            if let egui::Shape::Mesh(mesh) = shape.shape {
+                assert!(mesh.is_valid());
+                assert!(mesh.vertices.iter().any(|v| v.color.a() == 0));
+                assert!(mesh.vertices.iter().any(|v| (1..255).contains(&v.color.a())));
+                assert!(mesh.vertices.iter().any(|v| v.color.a() == 255));
+                checked += 1;
+            }
+        }
+        assert_eq!(checked, 2);
+    }
+}
 
 #[derive(Clone, Copy, Default)]
 pub struct TabMotion {
@@ -399,6 +488,9 @@ fn menu_heading_and_title_clear_the_frame() {
         let cell = vec2(w / cols as f32, h / rows as f32);
         let _ = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
             let p = ui.painter();
+            app.cfg["lyric_font"] = "Manrope Bold".into();
+            post::begin(&ctx, &app, Look::default(), None);
+            assert_eq!(post::font(p, 15.).family, stage::lyric_family(&app));
             let (slots, width, _) = popup_slot_centers(rect);
             let limit = slots[0] - width * 0.5 - 6.;
             let (left, right) = title(p, rect, &app, Color32::LIGHT_BLUE, 0., cell.y, limit);
@@ -408,7 +500,7 @@ fn menu_heading_and_title_clear_the_frame() {
             assert_eq!(header.text, "MENU CHÍNH");
             assert!(frame.menu_text.iter().any(|l| l.kind == MenuTextKind::Navigation));
             menu_line(p, header, Pos2::ZERO, cell, Color32::LIGHT_BLUE, false);
-            let g = p.layout_no_wrap(header.text.clone(), vietnam_font(cell.y * 1.22), Color32::WHITE);
+            let g = p.layout_no_wrap(header.text.clone(), post::font(p, cell.y * 1.22), Color32::WHITE);
             let center = pos2(w * 0.5, cell.y * 2.5);
             let bounds = g.mesh_bounds.translate(centered_ink(&g, center).to_vec2());
             assert!(bounds.center().distance(center) < 0.01);
@@ -450,8 +542,8 @@ fn tab_dwell_reversal_and_settling() {
 pub fn popup_slot_centers(grid_rect: Rect) -> ([f32; 3], f32, f32) {
     let q = chassis(grid_rect);
     let corner = corner_radius(q);
-    let mod_w = (q.width() * 0.042).clamp(15.5, 20.0);
-    let step = mod_w + 4.0;
+    let mod_w = (q.width() * 0.063).clamp(24.0, 30.0);
+    let step = mod_w + 6.0;
     let right_cx = q.right() - corner.max(10.0) - mod_w * 0.5 - 2.0;
     let centers = [right_cx - step * 2.0, right_cx - step, right_cx];
     (centers, mod_w, q.top() + 0.4)
@@ -475,7 +567,7 @@ pub fn popup_window_controls(
     tabs: &mut [TabMotion; 3],
 ) -> (Option<WindowCmd>, [Option<Rect>; 3], bool) {
     let (centers, mod_w, slot_y) = popup_slot_centers(grid_rect);
-    let max_rise = (mod_w * 1.02).clamp(16.5, 19.5);
+    let max_rise = (mod_w * 1.02).clamp(25., 30.);
     let theme = stage::neon(accent);
     let breath = ctx.input(|i| (i.time * 2.5).sin() as f32);
 
@@ -504,7 +596,7 @@ pub fn popup_window_controls(
         (0..3).filter(|&i| {
             let reach = tabs[i].lift * max_rise;
             let top = if upward { slot_y - reach - 3. } else { screen.top() };
-            let bottom = if upward { slot_y + 10.5 } else { slot_y + (reach + 4.).max(10.5) };
+            let bottom = if upward { slot_y + 13.5 } else { slot_y + (reach + 4.).max(13.5) };
             (pos.x - centers[i]).abs() <= half_w + 2. + tabs[i].lift * 2.
                 && (top..=bottom).contains(&pos.y)
         }).min_by(|&i, &j| (pos.x - centers[i]).abs().total_cmp(&(pos.x - centers[j]).abs()))
@@ -531,10 +623,10 @@ pub fn popup_window_controls(
         if rise > 0.25 {
             if upward {
                 let top_y = (slot_y - rise).max(screen.top());
-                // Report physical bounding rect (including 2px LED border glow margin) for Win32 SetWindowRgn!
+                // Keep the binary Windows clip outside the antialiased mesh.
                 tab_rects[i] = Some(Rect::from_min_max(
-                    pos2(left - 2.0, (top_y - 2.0).max(screen.top())),
-                    pos2(right + 2.0, slot_y + 8.0),
+                    pos2(left - TAB_MARGIN, (top_y - TAB_MARGIN).max(screen.top())),
+                    pos2(right + TAB_MARGIN, slot_y + 8.0),
                 ));
 
                 // Strictly clipped at `y <= slot_y + 0.5` so the module emerges UPWARD out of the top border slot!
@@ -544,22 +636,7 @@ pub fn popup_window_controls(
                 );
                 let cp = p.with_clip_rect(clip_rect);
                 let mod_rect = Rect::from_min_max(pos2(left, top_y), pos2(right, slot_y + 6.0));
-                let top_round = CornerRadius {
-                    nw: TAB_RADIUS,
-                    ne: TAB_RADIUS,
-                    sw: 0,
-                    se: 0,
-                };
-
-                cp.rect_filled(mod_rect.expand(1.2), top_round, alpha(neon_col, 0.26 * u));
-                cp.rect_filled(mod_rect, top_round, alpha(mix(bg, neon_col, 0.17), 0.98));
-                cp.rect_stroke(
-                    mod_rect,
-                    top_round,
-                    Stroke::new(1.45, alpha(neon_col, 0.98)),
-                    egui::StrokeKind::Inside,
-                );
-
+                tab_body(&cp, mod_rect, true, bg, neon_col);
                 let ic = pos2(cx, top_y + max_rise * 0.54);
                 let mut icon_layer = cp.clone();
                 icon_layer.set_opacity(((u - 0.38) / 0.52).clamp(0., 1.));
@@ -572,22 +649,7 @@ pub fn popup_window_controls(
                 let cp = p.with_clip_rect(clip_rect);
                 let bot_y = slot_y + rise;
                 let mod_rect = Rect::from_min_max(pos2(left, slot_y - 6.0), pos2(right, bot_y));
-                let bot_round = CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: TAB_RADIUS,
-                    se: TAB_RADIUS,
-                };
-
-                cp.rect_filled(mod_rect.expand(1.4), bot_round, alpha(neon_col, 0.25 * u));
-                cp.rect_filled(mod_rect, bot_round, alpha(mix(bg, neon_col, 0.17), 0.98));
-                cp.rect_stroke(
-                    mod_rect,
-                    bot_round,
-                    Stroke::new(1.45, alpha(neon_col, 0.98)),
-                    egui::StrokeKind::Inside,
-                );
-
+                tab_body(&cp, mod_rect, false, bg, neon_col);
                 let ic = pos2(cx, bot_y - max_rise * 0.52);
                 let mut icon_layer = cp.clone();
                 icon_layer.set_opacity(((u - 0.38) / 0.52).clamp(0., 1.));
@@ -596,8 +658,8 @@ pub fn popup_window_controls(
         }
 
         // Leading Cap LED Strip (`—`)
-        let cap_y = if upward { slot_y - rise } else { slot_y + rise };
-        let cap_half = (half_w * 0.66).max(4.8);
+        let cap_y = if upward { slot_y - rise + u } else { slot_y + rise - u };
+        let cap_half = (half_w * 0.66).min(half_w - TAB_RADIUS * u + 0.5);
         let halo_alpha = 0.21 + 0.05 * breath + 0.12 * pulse + 0.18 * u + 0.20 * tab.light;
         let slot = [pos2(left - 1.5, slot_y), pos2(right + 1.5, slot_y)];
         p.line_segment(slot, Stroke::new(2.4, alpha(Color32::BLACK, 0.48 * u)));
@@ -640,7 +702,7 @@ fn draw_cam_icon(
     neon_col: Color32,
     bright_core: Color32,
 ) {
-    let s = (mod_w * 0.175).clamp(2.9, 3.6);
+    let s = (mod_w * 0.175).clamp(4.35, 5.4);
     let glow_stroke = Stroke::new(2.8, alpha(neon_col, 0.34));
     let main_stroke = Stroke::new(1.45, bright_core);
     for st in [glow_stroke, main_stroke] {
