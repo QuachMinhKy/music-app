@@ -13,12 +13,46 @@ use music::{
     app::{Action, App, Menu, SongModal},
     view::{pointer, sync_scroll, wave_band, Frame, BOLD_FLAG},
 };
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::{
     env, fs,
     path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
+
+const TOP_CAM_HEADROOM: f32 = 21.0;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinRect {
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    fn CreateRoundRectRgn(x1: i32, y1: i32, x2: i32, y2: i32, w: i32, h: i32) -> isize;
+    fn CombineRgn(dest: isize, src1: isize, src2: isize, mode: i32) -> isize;
+    fn DeleteObject(ho: isize) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn SetWindowRgn(hwnd: isize, hrgn: isize, redraw: i32) -> i32;
+    fn GetClientRect(hwnd: isize, rect: *mut WinRect) -> i32;
+    fn GetCursorPos(point: *mut WinPoint) -> i32;
+    fn ScreenToClient(hwnd: isize, point: *mut WinPoint) -> i32;
+}
 
 fn root() -> PathBuf {
     let exe = env::current_exe().unwrap();
@@ -274,7 +308,16 @@ fn preferred_size(app: &App) -> Vec2 {
     Vec2::new(width, width / app.aspect())
 }
 
+fn window_os_size(app: &App) -> Vec2 {
+    let base = preferred_size(app);
+    Vec2::new(base.x, base.y + TOP_CAM_HEADROOM)
+}
+
+type RgnCacheKey = (bool, [i32; 5], [(i32, i32, i32, i32); 3]);
+
 struct Studio {
+    hwnd: isize,
+    last_rgn_key: Option<RgnCacheKey>,
     backdrop: Option<Arc<glass::Backdrop>>,
     app: App,
     start: Instant,
@@ -305,6 +348,8 @@ impl Studio {
         }
         let now = Instant::now();
         Self {
+            hwnd: 0,
+            last_rgn_key: None,
             app,
             backdrop: None,
             start: now,
@@ -951,13 +996,13 @@ impl Studio {
             return;
         }
         if let Some(pos) = hover_pos {
-            // Do not pass clicks/hovers on the 3 pop-out camera window buttons down into the CMD grid
+            // Do not pass clicks/hovers on the 3 upward pop-up camera window buttons down into the CMD grid
             if self.last_grid_rect.is_positive() {
                 let (centers, mod_w, slot_y) = glass::popup_slot_centers(self.last_grid_rect);
                 let in_popup = (0..3).any(|i| {
-                    (pos.x - centers[i]).abs() <= mod_w * 0.5 + 2.2
-                        && pos.y >= 0.0
-                        && pos.y <= slot_y + 25.0
+                    (pos.x - centers[i]).abs() <= mod_w * 0.5 + 2.5
+                        && pos.y >= (slot_y - 24.0).max(0.0)
+                        && pos.y <= slot_y + 11.0
                 });
                 if in_popup {
                     return;
@@ -981,10 +1026,13 @@ impl Studio {
 
     fn sync_window_size(&mut self, ctx: &egui::Context) {
         if self.app.resize_requested.take().is_some() {
-            let mut size = preferred_size(&self.app);
+            let mut base = preferred_size(&self.app);
             if let Some(monitor) = ctx.input(|i| i.viewport().monitor_size) {
-                size *= (monitor.x * 0.96 / size.x).min(monitor.y * 0.89 / size.y).min(1.);
+                base *= (monitor.x * 0.96 / base.x)
+                    .min((monitor.y * 0.90 - TOP_CAM_HEADROOM) / base.y)
+                    .min(1.);
             }
+            let size = Vec2::new(base.x, base.y + TOP_CAM_HEADROOM);
             ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
         }
     }
@@ -1069,10 +1117,15 @@ impl Studio {
                 let area = ui.available_rect_before_wrap();
                 let painter = ui.painter_at(area);
 
-                // Tight edge-to-edge fit with ZERO outer transparent border!
-                let pad = 2.0;
-                let avail_w = (area.width() - pad * 2.0).max(1.0);
-                let avail_h = (area.height() - pad * 2.0).max(1.0);
+                // Zero outer padding on Left/Right/Bottom; top headroom is clipped away by Win32 SetWindowRgn
+                // except where a pop-up camera button rises UPWARD above the top neon border!
+                let cam_headroom = if !maximized && area.height() >= 340.0 {
+                    TOP_CAM_HEADROOM
+                } else {
+                    0.0
+                };
+                let avail_w = area.width().max(1.0);
+                let avail_h = (area.height() - cam_headroom).max(1.0);
                 // Fit the stage first, so rounding the text columns never changes its ratio.
                 let grid_w = avail_w.min(avail_h * aspect);
                 let grid_h = grid_w / aspect;
@@ -1080,14 +1133,14 @@ impl Studio {
                 let cell_h = grid_h / rows as f32;
                 let origin = Pos2::new(
                     area.left() + (area.width() - grid_w) * 0.5,
-                    area.top() + (area.height() - grid_h) * 0.5,
+                    area.top() + cam_headroom + (avail_h - grid_h) * 0.5,
                 );
                 let grid_rect = Rect::from_min_size(origin, Vec2::new(grid_w, grid_h));
 
                 self.last_grid_rect = grid_rect;
                 self.last_cell = Vec2::new(cell_w, cell_h);
 
-                let chassis = grid_rect.shrink(3.0);
+                let chassis = grid_rect.shrink(1.2);
 
                 let bg_mode = self.app.cfg["studio_bg"].as_u64().unwrap_or(0);
                 let has_shader = {
@@ -1283,8 +1336,12 @@ impl Studio {
                     search::draw(ui, &mut self.app, grid_rect, self.last_cell, accent, default_bg, self.options);
                 }
 
-                // Draw the 3 motorized pop-out camera window buttons ON TOP of all stage/menu layers!
-                let (win_cmd, _, cam_hovered) = glass::popup_window_controls(
+                // Verify real OS cursor when a pop-up tab is extended so fast mouse-leave always retracts cleanly,
+                // while never false-triggering when another window covers ours!
+                let os_cursor = self.verified_os_cursor(&ctx, area);
+
+                // Draw the 3 motorized upward pop-up camera window buttons ON TOP of all stage/menu layers!
+                let (win_cmd, tab_rects, cam_hovered) = glass::popup_window_controls(
                     &ctx,
                     &painter,
                     area,
@@ -1294,8 +1351,11 @@ impl Studio {
                     pulse,
                     dt,
                     maximized,
+                    os_cursor,
                     &mut self.cam_lifts,
                 );
+                self.update_window_region(area, grid_rect, &tab_rects, maximized);
+
                 if let Some(cmd) = win_cmd {
                     match cmd {
                         glass::WindowCmd::Minimize => {
@@ -1321,6 +1381,118 @@ impl Studio {
         }
         let period = Duration::from_secs_f64(1.0 / stage::fps(&self.app) as f64);
         ctx.request_repaint_after(period.saturating_sub(self.last_frame.elapsed()));
+    }
+
+    /// Returns verified cursor position in egui logical points: never triggers when covered by another window,
+    /// and immediately detects cursor leaving a popped-up camera tab onto the desktop.
+    fn verified_os_cursor(&self, ctx: &egui::Context, area: Rect) -> Option<Pos2> {
+        let egui_pos = ctx.input(|i| i.pointer.hover_pos().or(i.pointer.interact_pos()));
+        if self.hwnd == 0 {
+            return egui_pos;
+        }
+        let any_lifted = self.cam_lifts.iter().any(|&v| v > 0.01);
+        if egui_pos.is_none() && !any_lifted {
+            return None;
+        }
+        unsafe {
+            let mut rc = WinRect::default();
+            let mut pt = WinPoint::default();
+            if GetClientRect(self.hwnd, &mut rc) == 0 || GetCursorPos(&mut pt) == 0 {
+                return egui_pos;
+            }
+            if ScreenToClient(self.hwnd, &mut pt) == 0 {
+                return egui_pos;
+            }
+            let pw = (rc.right - rc.left).max(1) as f32;
+            let ph = (rc.bottom - rc.top).max(1) as f32;
+            let lx = area.left() + (pt.x as f32 / pw) * area.width();
+            let ly = area.top() + (pt.y as f32 / ph) * area.height();
+            Some(Pos2::new(lx, ly))
+        }
+    }
+
+    /// Dynamically clips the OS HWND tightly to the rounded neon border UNION any upward-protruding pop-up camera tabs!
+    /// Eliminates 100% of leftover outer borders/margins while allowing the 3 tabs to physically pop UP above the app!
+    fn update_window_region(
+        &mut self,
+        area: Rect,
+        grid_rect: Rect,
+        tab_rects: &[Option<Rect>; 3],
+        maximized: bool,
+    ) {
+        if self.hwnd == 0 || !area.is_positive() || !grid_rect.is_positive() {
+            return;
+        }
+        unsafe {
+            if maximized {
+                let key = (true, [0; 5], [(0, 0, 0, 0); 3]);
+                if self.last_rgn_key != Some(key) {
+                    SetWindowRgn(self.hwnd, 0, 1);
+                    self.last_rgn_key = Some(key);
+                }
+                return;
+            }
+
+            let mut rc = WinRect::default();
+            if GetClientRect(self.hwnd, &mut rc) == 0 {
+                return;
+            }
+            let pw = (rc.right - rc.left).max(1) as f32;
+            let ph = (rc.bottom - rc.top).max(1) as f32;
+            let sx = pw / area.width().max(1.0);
+            let sy = ph / area.height().max(1.0);
+
+            // Clip right on the outer edge of `grid_rect` (where `q = grid_rect.shrink(1.2)` draws the glowing neon border!)
+            let gx0 = ((grid_rect.left() - area.left()) * sx).round() as i32;
+            let gy0 = ((grid_rect.top() - area.top()) * sy).round() as i32;
+            let gx1 = ((grid_rect.right() - area.left()) * sx).round() as i32;
+            let gy1 = ((grid_rect.bottom() - area.top()) * sy).round() as i32;
+
+            let q = grid_rect.shrink(1.2);
+            let corner_pts = (q.width().min(q.height()) * 0.045).min(26.0);
+            let corner_d = ((corner_pts * 2.0) * sx.min(sy)).round() as i32;
+
+            let mut phys_tabs = [(0, 0, 0, 0); 3];
+            for (i, tr) in tab_rects.iter().enumerate() {
+                if let Some(r) = tr {
+                    phys_tabs[i] = (
+                        ((r.left() - area.left()) * sx).floor() as i32,
+                        ((r.top() - area.top()) * sy).floor() as i32,
+                        ((r.right() - area.left()) * sx).ceil() as i32,
+                        ((r.bottom() - area.top()) * sy).ceil() as i32,
+                    );
+                }
+            }
+
+            let key = (false, [gx0, gy0, gx1, gy1, corner_d], phys_tabs);
+            if self.last_rgn_key == Some(key) {
+                return;
+            }
+
+            let main_rgn = CreateRoundRectRgn(gx0, gy0, gx1 + 1, gy1 + 1, corner_d, corner_d);
+            if main_rgn == 0 {
+                return;
+            }
+
+            let tab_d = (11.0 * sx.min(sy)).round().max(6.0) as i32;
+            for &(tx0, ty0, tx1, ty1) in &phys_tabs {
+                if tx1 > tx0 && ty1 > ty0 {
+                    let tab_rgn = CreateRoundRectRgn(tx0, ty0, tx1 + 1, ty1 + 1, tab_d, tab_d);
+                    if tab_rgn != 0 {
+                        // RGN_OR = 2; temporary tab_rgn must be deleted after combining
+                        CombineRgn(main_rgn, main_rgn, tab_rgn, 2);
+                        DeleteObject(tab_rgn);
+                    }
+                }
+            }
+
+            // Windows takes ownership of `main_rgn` on success; only delete if SetWindowRgn fails.
+            if SetWindowRgn(self.hwnd, main_rgn, 1) == 0 {
+                DeleteObject(main_rgn);
+            } else {
+                self.last_rgn_key = Some(key);
+            }
+        }
     }
 
     /// Drag top border to move window, double-click top border to maximize/restore, and drag 8 edges/corners to resize.
@@ -1482,7 +1654,7 @@ fn setup_console_fonts(ctx: &egui::Context) {
 
 fn main() -> eframe::Result<()> {
     let app_probe = App::new(root());
-    let initial_size = preferred_size(&app_probe);
+    let initial_size = window_os_size(&app_probe);
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
@@ -1498,6 +1670,11 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(|cc| {
             let mut studio = Studio::new(&cc.egui_ctx, app_probe);
+            if let Ok(wh) = cc.window_handle() {
+                if let RawWindowHandle::Win32(h) = wh.as_raw() {
+                    studio.hwnd = h.hwnd.get();
+                }
+            }
             studio.backdrop = cc.gl.as_ref().and_then(|gl| glass::Backdrop::new(gl).ok()).map(Arc::new);
             Ok(Box::new(studio))
         }),

@@ -1883,7 +1883,7 @@ impl Frame {
                 16 => "Z hoặc F6 đổi cỡ · F7 đổi tỉ lệ 2:1 ↔ 9:16".into(),
                 17 => "Xem bảng phím tắt nhanh và 5 Preset sân khấu (1-5)".into(),
                 18 => "Enter hoặc F10 để đổi màu chữ lyric (tự lưu)".into(),
-                19 => "← → Độ cao nảy · 0–4× · Giữ nguyên timestamp".into(),
+                19 => "← → Độ cao nảy · 0–10× · Giữ nguyên timestamp".into(),
                 20 => "← → Tốc độ hạt nền · 0–2× · 0 để dừng".into(),
                 21 => if a.audio.sink.is_some() {
                     "Quay về màn hình phát nhạc & lời bài hát"

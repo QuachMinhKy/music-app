@@ -32,7 +32,7 @@ fn parse_bounce(input: &str) -> Option<f32> {
 fn bounce_control(ui: &mut egui::Ui, a: &mut App, draft: &mut Option<String>) -> bool {
     let current = a.bounce_height();
     let mut value = current;
-    ui.label("Độ cao nảy chữ & nốt (0–4×)");
+    ui.label("Độ cao nảy chữ & nốt (0–10×)");
     ui.horizontal(|ui| {
         if ui.add(egui::Slider::new(&mut value, 0.0..=MAX_BOUNCE).show_value(false)).changed() {
             *draft = None;
@@ -47,7 +47,7 @@ fn bounce_control(ui: &mut egui::Ui, a: &mut App, draft: &mut Option<String>) ->
                 value = v;
             }
         } else {
-            ui.colored_label(Color32::LIGHT_RED, "Nhập từ 0 đến 4");
+            ui.colored_label(Color32::LIGHT_RED, "Nhập từ 0 đến 10");
         }
         if !response.has_focus() {
             *draft = None;
@@ -278,8 +278,8 @@ pub fn settings(ui: &mut egui::Ui, a: &mut App, open: &mut bool, draft: &mut Opt
                 let b = word_bounce((t-at).rem_euclid(2.4), 0., 0.4, a.bounce_height());
                 let x = r.left()+38.+(r.width()-38.)*(i as f32+0.5)/6.;
                 let rest = middle + (1. - (i%3) as f32)*g;
-                let travel = (rest - r.top() - 3.2*g).max(0.);
-                let y = rest - b * (g * 1.15).min(travel / MAX_BOUNCE);
+                let travel = (rest - r.top() - 1.65*g).max(0.);
+                let y = rest - (b * g * 0.68).min(travel);
                 draw_musical_note(&p, pos2(x,y), radius(g,a.note_size()), g, 0.4, color, 0);
             }
             if dirty {
@@ -573,7 +573,7 @@ pub fn lights(
     if bmode == 9 || (a.lyrics_only && a.menu == Menu::Closed) {
         return;
     }
-    let q = r.shrink(3.0);
+    let q = r.shrink(1.2);
     let mut distance = 0.0;
     let corner = (q.width().min(q.height())*0.045).min(26.);
     let arc = corner*std::f32::consts::FRAC_PI_2;
@@ -666,6 +666,15 @@ fn soft_shadow(p: &Painter, at: Pos2, g: &Arc<egui::Galley>, c: Color32) {
 
 fn sung_ink(c: Color32) -> Color32 {
     mix(c, Color32::WHITE, 0.18)
+}
+
+#[inline]
+fn staff_note_lyric_color(now: f32, at: f32, word_col: Color32, waiting: Color32) -> Color32 {
+    if now >= at {
+        sung_ink(word_col)
+    } else {
+        waiting
+    }
 }
 
 fn glow_text(p: &Painter, at: Pos2, g: &std::sync::Arc<egui::Galley>, c: Color32) {
@@ -964,7 +973,7 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
                     let prefix_str: String = chars[..ws].iter().collect();
                     let wx = start_x + layout_width(&p, &prefix_str, font.clone());
                     let b = word_bounce(now, w_at, w_end, bounce_mul);
-                    let wy = base_y - (b * scaled_sz * 0.36).min(size * 0.55);
+                    let wy = base_y - (b * scaled_sz * 0.32).min(size * 1.35);
                     let lit = now >= w_at && now < w_end;
                     let w_col = if now >= w_at {
                         sung_ink(lyric_color(a, c, now.min(w_end), wi as f32))
@@ -1105,17 +1114,13 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             // Use a fixed envelope there so extending a note cannot restart its fall.
             let motion_end = if a.score.notes.is_empty() { n.at + 0.55 } else { n.end };
             let bounce = word_bounce(now, n.at, motion_end, bounce_mul);
-            let travel = (base_y - top - 2.05 * gap).max(0.0);
-            let y = base_y - bounce * (gap * 1.15).min(travel / MAX_BOUNCE);
+            let ceiling = (top + rad + 0.8 * gap).max(r.top() + rad * 1.35);
+            let max_travel = (base_y - ceiling).max(0.0);
+            let y = base_y - (bounce * gap * 0.78).min(max_travel);
             let on = now >= n.at && now < n.end;
             let word_col = lyric_color(a, c, now.min(n.end), index as f32);
-            let color = if on {
-                mix(word_col, Color32::WHITE, 0.35)
-            } else if now >= n.end {
-                muted
-            } else {
-                waiting
-            };
+            // Exact same color for both musical note and lyric word before, during, and after bounce!
+            let shared_col = staff_note_lyric_color(now, n.at, word_col, waiting);
             let pos = pos2(x, y);
             if on {
                 // Expanding Note Ripple Ring on beat hit + soft ambient note halo
@@ -1133,10 +1138,10 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
                     p.circle_filled(pos, rad * q, alpha(word_col, op * bounce.clamp(0.45, 1.2)));
                 }
             }
-            draw_musical_note(&p, pos, rad, gap, dur, color, n.alter);
+            draw_musical_note(&p, pos, rad, gap, dur, shared_col, n.alter);
             let text_y = match &portrait {
                 Some(v) => top + v.text_y(y - top + rad, v.middle + half, layout.ascent, bounce),
-                None => top + row * 0.83 - (bounce * font_size * 0.34).min(row * 0.45),
+                None => top + row * 0.83 - (bounce * font_size * 0.28).min(row * 0.56),
             };
             // Clean crisp lyric label (NO moving sparkle dot on lyric characters!)
             label(
@@ -1146,7 +1151,7 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
                 &n.lyric,
                 font_size,
                 f32::INFINITY,
-                if now >= n.at { sung_ink(word_col) } else { waiting },
+                shared_col,
                 on,
             );
         }
@@ -1236,9 +1241,31 @@ fn numeric_bounce_input() {
     assert_eq!(parse_bounce("0"), Some(0.));
     assert_eq!(parse_bounce("2"), Some(2.));
     assert_eq!(parse_bounce("4"), Some(4.));
-    for invalid in ["", "NaN", "4.1", "-1", "abc"] {
+    assert_eq!(parse_bounce("10"), Some(10.));
+    for invalid in ["", "NaN", "10.1", "-1", "abc"] {
         assert_eq!(parse_bounce(invalid), None);
     }
+}
+
+#[test]
+fn note_color_matches_lyric_before_during_and_after_bounce() {
+    let mut a = App::new(std::env::temp_dir().join("studio-note-lyric-col"));
+    a.cfg["theme"] = "Sakura".into();
+    a.cfg["lyric_color"] = "effect".into();
+    let accent = rgb(a.theme().unwrap().colors[1]);
+    let waiting = mix(accent, Color32::WHITE, 0.55);
+    let at = 2.0;
+    let end = 2.8;
+    // Before bounce
+    let w_before = lyric_color(&a, accent, 1.5_f32.min(end), 0.0);
+    assert_eq!(staff_note_lyric_color(1.5, at, w_before, waiting), waiting);
+    // During bounce
+    let w_during = lyric_color(&a, accent, 2.3_f32.min(end), 0.0);
+    assert_eq!(staff_note_lyric_color(2.3, at, w_during, waiting), sung_ink(w_during));
+    // After bounce (stays sung_ink, matching the lyric below instead of dimming to muted!)
+    let w_after = lyric_color(&a, accent, 5.0_f32.min(end), 0.0);
+    assert_eq!(staff_note_lyric_color(5.0, at, w_after, waiting), sung_ink(w_after));
+    assert_eq!(staff_note_lyric_color(2.3, at, w_during, waiting), staff_note_lyric_color(5.0, at, w_after, waiting));
 }
 
 #[test]
@@ -1396,7 +1423,7 @@ fn portrait_notes_clear_vietnamese_accents() {
                     for lines in [1, 3, 5] {
                         let bottom = v.middle + v.gap * (lines - 1) as f32 * 0.5;
                         let low = bottom + 0.5 * v.gap + radius(v.gap, 3);
-                        for bounce in [0., 1., 4., 7.4] {
+                        for bounce in [0., 1., 4., 10.] {
                             let center = v.text_y(low, bottom, layout.ascent, bounce);
                             assert!(center - layout.ascent > low, "{name} {row} {lines}");
                             assert!(center <= v.text && center + layout.size < row);
@@ -1462,7 +1489,7 @@ fn timestamp_motion_has_one_peak_and_a_smooth_landing() {
             let down = |f| y(peak + f*(landing-peak));
             assert!(down(t) >= down(t+0.01));
         }
-        assert!(y(landing-0.001) < 0.0001);
+        assert!(y(landing-0.001) < 0.000025 * MAX_BOUNCE);
     }
 }
 

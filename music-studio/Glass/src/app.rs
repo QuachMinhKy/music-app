@@ -78,7 +78,7 @@ pub const WINDOW_SIZES: &[(u16, u16, &str)] = &[
     (92, 46, "Rất lớn"),
 ];
 
-pub const MAX_BOUNCE: f32 = 4.;
+pub const MAX_BOUNCE: f32 = 10.;
 pub const THEME_EDGES: &[(&str, &str)] = &[
     ("stage_strobe", "Chớp giật"),
     ("dual_energy", "2 ánh sáng đuổi"),
@@ -426,14 +426,16 @@ impl App {
         let v = self.bounce_height();
         if v <= 0.05 {
             "Tắt"
-        } else if v <= 0.55 {
+        } else if v <= 0.75 {
             "Nhẹ"
-        } else if v <= 0.95 {
+        } else if v <= 1.75 {
             "Vừa"
-        } else if v <= 1.35 {
+        } else if v <= 3.5 {
             "Cao"
-        } else {
+        } else if v <= 6.5 {
             "Rất cao"
+        } else {
+            "Cực đại"
         }
     }
     pub fn particle_speed(&self) -> f32 {

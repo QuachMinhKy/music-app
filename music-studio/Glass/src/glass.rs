@@ -88,7 +88,7 @@ impl Backdrop {
         light: f32,
     ) {
         let fx = self.clone();
-        let q = rect.shrink(3.0);
+        let q = rect.shrink(1.2);
         let sw = screen.width().max(1.0);
         let sh = screen.height().max(1.0);
         // Convert stage rect into OpenGL NDC (-1..1, Y up)
@@ -277,19 +277,19 @@ fn motor_curve(x: f32) -> f32 {
 
 /// Compute the 3 top-right slot X centers and fixed housing width for the pop-up camera window buttons.
 pub fn popup_slot_centers(grid_rect: Rect) -> ([f32; 3], f32, f32) {
-    let q = grid_rect.shrink(3.0);
+    let q = grid_rect.shrink(1.2);
     let corner = (q.width().min(q.height()) * 0.045).min(26.0);
     let mod_w = (q.width() * 0.042).clamp(15.5, 20.0);
     let step = mod_w + 4.0;
     let right_cx = q.right() - corner.max(10.0) - mod_w * 0.5 - 2.0;
     let centers = [right_cx - step * 2.0, right_cx - step, right_cx];
-    (centers, mod_w, q.top())
+    (centers, mod_w, q.top() + 0.4)
 }
 
-/// Render & interact with the 3 "Camera thò thụt" (motorized pop-out) LED window control buttons.
-/// Zero outer transparent border: the chasing neon border hugs the true edge of the window,
-/// idle shows 3 flush LED dashes `—  —  —` right on `slot_y`, and hovering a dash slides that
-/// camera module smoothly DOWN out of the top bezel slot (`slot_y .. slot_y + rise`)!
+/// Render & interact with the 3 "Camera thò thụt" (motorized upward pop-up) LED window control buttons.
+/// In normal floating window mode (`!maximized`), hovering a dash slides that camera module UPWARD
+/// ABOVE the top edge of the app (`slot_y - rise .. slot_y`), while Win32 `SetWindowRgn` dynamically
+/// shapes the OS window tightly to `chassis U rising_tabs` so there is ZERO outer transparent border!
 pub fn popup_window_controls(
     ctx: &egui::Context,
     p: &Painter,
@@ -300,20 +300,22 @@ pub fn popup_window_controls(
     pulse: f32,
     dt: f32,
     maximized: bool,
+    os_cursor: Option<Pos2>,
     lifts: &mut [f32; 3],
-) -> (Option<WindowCmd>, [(f32, f32); 3], bool) {
+) -> (Option<WindowCmd>, [Option<Rect>; 3], bool) {
     let (centers, mod_w, slot_y) = popup_slot_centers(grid_rect);
-    let max_rise = (mod_w * 1.02).clamp(16.5, 20.5);
+    let max_rise = (mod_w * 1.02).clamp(16.5, 19.5);
     let neon_col = stage::neon(accent);
     let bright_core = mix(neon_col, Color32::WHITE, 0.78);
 
-    let (hover_pos, clicked, down) = ctx.input(|i| {
+    let (egui_pos, clicked, down) = ctx.input(|i| {
         (
             i.pointer.hover_pos().or(i.pointer.interact_pos()),
             i.pointer.primary_clicked(),
             i.pointer.primary_down(),
         )
     });
+    let hover_pos = os_cursor.or(egui_pos);
 
     let cmds = [
         WindowCmd::Minimize,
@@ -322,18 +324,27 @@ pub fn popup_window_controls(
     ];
     let mut triggered = None;
     let mut any_hovered = false;
-    let mut gaps = [(0.0, 0.0); 3];
+    let mut tab_rects = [None; 3];
+    let upward = !maximized && (slot_y - screen.top()) >= 14.0;
 
     for i in 0..3 {
         let cx = centers[i];
         let half_w = mod_w * 0.5;
-        gaps[i] = (cx - half_w - 1.4, cx + half_w + 1.4);
 
-        // Hitbox covers the top bezel edge down through the extended module height
-        let hit_rect = Rect::from_min_max(
-            pos2(cx - half_w - 2.2, screen.top()),
-            pos2(cx + half_w + 2.2, slot_y + max_rise + 5.0),
-        );
+        let hit_rect = if upward {
+            // When retracted, top trigger starts at slot_y - 2.0 (right on the flush LED dash);
+            // once rising, hitbox expands upward with the rising tab so the cursor can follow it up!
+            let cur_rise = motor_curve(lifts[i]) * max_rise;
+            Rect::from_min_max(
+                pos2(cx - half_w - 2.2, (slot_y - cur_rise - 3.0).max(screen.top())),
+                pos2(cx + half_w + 2.2, slot_y + 10.5),
+            )
+        } else {
+            Rect::from_min_max(
+                pos2(cx - half_w - 2.2, screen.top()),
+                pos2(cx + half_w + 2.2, slot_y + max_rise + 5.0),
+            )
+        };
         let over = hover_pos.is_some_and(|pos| hit_rect.contains(pos));
         if over {
             any_hovered = true;
@@ -342,9 +353,8 @@ pub fn popup_window_controls(
             }
         }
 
-        // Constant-rate stepper motor travel
-        let rate_up = 5.2;
-        let rate_dn = 4.5;
+        let rate_up = 5.4;
+        let rate_dn = 4.6;
         lifts[i] = (lifts[i] + if over { dt * rate_up } else { -dt * rate_dn }).clamp(0.0, 1.0);
         let u = motor_curve(lifts[i]);
         let press_sink = if over && down { 1.5 } else { 0.0 };
@@ -353,112 +363,86 @@ pub fn popup_window_controls(
         let left = cx - half_w;
         let right = cx + half_w;
 
-        // 1. Pop-out module body STRICTLY CLIPPED at `y >= slot_y - 0.5`
-        // Everything above `slot_y` stays hidden inside the top bezel slot, creating true mechanical slide-out!
         if rise > 0.25 {
-            let clip_rect = Rect::from_min_max(
-                pos2(left - 10.0, slot_y - 0.5),
-                pos2(right + 10.0, (slot_y + max_rise + 12.0).min(screen.bottom())),
-            );
-            let cp = p.with_clip_rect(clip_rect);
-            let bot_y = slot_y + rise;
-            let mod_rect = Rect::from_min_max(pos2(left, slot_y - 6.0), pos2(right, bot_y));
-            let bot_round = CornerRadius {
-                nw: 0,
-                ne: 0,
-                sw: 5,
-                se: 5,
-            };
+            if upward {
+                let top_y = (slot_y - rise).max(screen.top());
+                // Report physical bounding rect (including 2px LED border glow margin) for Win32 SetWindowRgn!
+                tab_rects[i] = Some(Rect::from_min_max(
+                    pos2(left - 2.0, (top_y - 2.0).max(screen.top())),
+                    pos2(right + 2.0, slot_y + 8.0),
+                ));
 
-            // Multi-layer outer neon LED halo around emerging camera module
-            cp.rect_filled(
-                mod_rect.expand(3.0),
-                CornerRadius {
+                // Strictly clipped at `y <= slot_y + 0.5` so the module emerges UPWARD out of the top border slot!
+                let clip_rect = Rect::from_min_max(
+                    pos2(left - 10.0, screen.top()),
+                    pos2(right + 10.0, slot_y + 0.5),
+                );
+                let cp = p.with_clip_rect(clip_rect);
+                let mod_rect = Rect::from_min_max(pos2(left, top_y), pos2(right, slot_y + 6.0));
+                let top_round = CornerRadius {
+                    nw: 5,
+                    ne: 5,
+                    sw: 0,
+                    se: 0,
+                };
+
+                cp.rect_filled(mod_rect.expand(1.2), top_round, alpha(neon_col, 0.26 * u));
+                cp.rect_filled(mod_rect, top_round, alpha(mix(bg, neon_col, 0.17), 0.98));
+                cp.rect_stroke(
+                    mod_rect,
+                    top_round,
+                    Stroke::new(1.45, alpha(neon_col, 0.98)),
+                    egui::StrokeKind::Inside,
+                );
+
+                let ic = pos2(cx, top_y + max_rise * 0.54);
+                draw_cam_icon(&cp, i, ic, mod_w, maximized, bg, neon_col, bright_core);
+            } else {
+                let clip_rect = Rect::from_min_max(
+                    pos2(left - 10.0, slot_y - 0.5),
+                    pos2(right + 10.0, (slot_y + max_rise + 12.0).min(screen.bottom())),
+                );
+                let cp = p.with_clip_rect(clip_rect);
+                let bot_y = slot_y + rise;
+                let mod_rect = Rect::from_min_max(pos2(left, slot_y - 6.0), pos2(right, bot_y));
+                let bot_round = CornerRadius {
                     nw: 0,
                     ne: 0,
-                    sw: 7,
-                    se: 7,
-                },
-                alpha(neon_col, 0.13 * u),
-            );
-            cp.rect_filled(
-                mod_rect.expand(1.4),
-                CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: 6,
-                    se: 6,
-                },
-                alpha(neon_col, 0.25 * u),
-            );
+                    sw: 5,
+                    se: 5,
+                };
 
-            // Brushed dark-glass module housing
-            cp.rect_filled(mod_rect, bot_round, alpha(mix(bg, neon_col, 0.17), 0.98));
+                cp.rect_filled(mod_rect.expand(1.4), bot_round, alpha(neon_col, 0.25 * u));
+                cp.rect_filled(mod_rect, bot_round, alpha(mix(bg, neon_col, 0.17), 0.98));
+                cp.rect_stroke(
+                    mod_rect,
+                    bot_round,
+                    Stroke::new(1.45, alpha(neon_col, 0.98)),
+                    egui::StrokeKind::Inside,
+                );
 
-            // Glowing vertical side-rail & bottom-arch LED border
-            cp.rect_stroke(
-                mod_rect,
-                bot_round,
-                Stroke::new(1.4, alpha(neon_col, 0.96)),
-                egui::StrokeKind::Inside,
-            );
-
-            // Crisp glowing icon anchored to `bot_y` so it physically slides out of the top bezel slot!
-            let ic = pos2(cx, bot_y - max_rise * 0.52);
-            let s = (mod_w * 0.175).clamp(2.9, 3.6);
-            let glow_stroke = Stroke::new(2.8, alpha(neon_col, 0.34));
-            let main_stroke = Stroke::new(1.45, bright_core);
-            for st in [glow_stroke, main_stroke] {
-                match i {
-                    0 => {
-                        cp.line_segment([pos2(ic.x - s, ic.y), pos2(ic.x + s, ic.y)], st);
-                    }
-                    1 => {
-                        let r = Rect::from_center_size(ic, Vec2::splat(s * 1.85));
-                        if maximized {
-                            let back = r.shrink(0.6).translate(vec2(1.1, -1.1));
-                            let front = r.shrink(0.6).translate(vec2(-0.8, 0.8));
-                            cp.rect_stroke(back, 1, st, egui::StrokeKind::Middle);
-                            cp.rect_filled(front, 1, mix(bg, neon_col, 0.17));
-                            cp.rect_stroke(front, 1, st, egui::StrokeKind::Middle);
-                        } else {
-                            cp.rect_stroke(r, 1, st, egui::StrokeKind::Middle);
-                        }
-                    }
-                    _ => {
-                        cp.line_segment(
-                            [pos2(ic.x - s * 0.9, ic.y - s * 0.9), pos2(ic.x + s * 0.9, ic.y + s * 0.9)],
-                            st,
-                        );
-                        cp.line_segment(
-                            [pos2(ic.x + s * 0.9, ic.y - s * 0.9), pos2(ic.x - s * 0.9, ic.y + s * 0.9)],
-                            st,
-                        );
-                    }
-                }
+                let ic = pos2(cx, bot_y - max_rise * 0.52);
+                draw_cam_icon(&cp, i, ic, mod_w, maximized, bg, neon_col, bright_core);
             }
         }
 
-        // 2. Leading Cap LED Strip (`—`)
-        // When retracted (`rise == 0`), sits FLUSH on `slot_y` as 3 glowing LED dashes `—  —  —`.
-        // When sliding out, rides on the leading edge of the pop-out module!
-        let cap_y = slot_y + rise;
+        // Leading Cap LED Strip (`—`)
+        let cap_y = if upward { slot_y - rise } else { slot_y + rise };
         let cap_half = (half_w * 0.66).max(4.8);
         let halo_alpha = 0.22 + 0.12 * pulse + 0.18 * u;
         p.line_segment(
             [pos2(cx - cap_half - 1.0, cap_y), pos2(cx + cap_half + 1.0, cap_y)],
-            Stroke::new(4.0, alpha(neon_col, halo_alpha)),
+            Stroke::new(3.8, alpha(neon_col, halo_alpha)),
         );
         p.line_segment(
             [pos2(cx - cap_half, cap_y), pos2(cx + cap_half, cap_y)],
-            Stroke::new(2.0, alpha(neon_col, 0.96)),
+            Stroke::new(2.0, alpha(neon_col, 0.97)),
         );
         p.line_segment(
             [pos2(cx - cap_half + 0.8, cap_y), pos2(cx + cap_half - 0.8, cap_y)],
-            Stroke::new(0.95, alpha(bright_core, 0.95)),
+            Stroke::new(0.95, alpha(bright_core, 0.96)),
         );
 
-        // 3. Subtle illuminated slot lip on `slot_y` while module is extended
         if rise > 0.5 {
             p.line_segment(
                 [pos2(left - 0.8, slot_y), pos2(right + 0.8, slot_y)],
@@ -471,5 +455,49 @@ pub fn popup_window_controls(
         ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
     }
 
-    (triggered, gaps, any_hovered)
+    (triggered, tab_rects, any_hovered)
+}
+
+fn draw_cam_icon(
+    cp: &Painter,
+    idx: usize,
+    ic: Pos2,
+    mod_w: f32,
+    maximized: bool,
+    bg: Color32,
+    neon_col: Color32,
+    bright_core: Color32,
+) {
+    let s = (mod_w * 0.175).clamp(2.9, 3.6);
+    let glow_stroke = Stroke::new(2.8, alpha(neon_col, 0.34));
+    let main_stroke = Stroke::new(1.45, bright_core);
+    for st in [glow_stroke, main_stroke] {
+        match idx {
+            0 => {
+                cp.line_segment([pos2(ic.x - s, ic.y), pos2(ic.x + s, ic.y)], st);
+            }
+            1 => {
+                let r = Rect::from_center_size(ic, Vec2::splat(s * 1.85));
+                if maximized {
+                    let back = r.shrink(0.6).translate(vec2(1.1, -1.1));
+                    let front = r.shrink(0.6).translate(vec2(-0.8, 0.8));
+                    cp.rect_stroke(back, 1, st, egui::StrokeKind::Middle);
+                    cp.rect_filled(front, 1, mix(bg, neon_col, 0.17));
+                    cp.rect_stroke(front, 1, st, egui::StrokeKind::Middle);
+                } else {
+                    cp.rect_stroke(r, 1, st, egui::StrokeKind::Middle);
+                }
+            }
+            _ => {
+                cp.line_segment(
+                    [pos2(ic.x - s * 0.9, ic.y - s * 0.9), pos2(ic.x + s * 0.9, ic.y + s * 0.9)],
+                    st,
+                );
+                cp.line_segment(
+                    [pos2(ic.x + s * 0.9, ic.y - s * 0.9), pos2(ic.x - s * 0.9, ic.y + s * 0.9)],
+                    st,
+                );
+            }
+        }
+    }
 }
