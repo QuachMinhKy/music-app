@@ -1,0 +1,21 @@
+[package]
+name = "music-glass"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_UI_Controls_Dialogs", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security"] }
+rodio = "0.21.1"
+rustfft = "6"
+
+arboard = {version="3",default-features=false}
+lofty = "0.22"
+serde_json = "1"
+unicode-normalization = "0.1"
+unicode-width = "0.2"
+walkdir = "2"
+eframe = { version = "0.38.1", default-features = false, features = ["glow", "default_fonts", "system_fonts", "clipboard"] }
+
+
+[lib]
+name = "music"

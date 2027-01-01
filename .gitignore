@@ -1,0 +1,15 @@
+# Khóa bảo mật cá nhân (KHÔNG đẩy lên GitHub)
+kaggle.json
+
+# Cấu hình & dữ liệu riêng trên máy
+config.json
+studio-glass.json
+favorites.txt
+lyric-offsets.json
+
+# Bộ Rust & thư mục build rất nặng
+.rustup/
+.cargo-local/
+**/target/
+*.exe
+*.log

@@ -1,0 +1,7 @@
+/target
+/.cargo-local
+/.rustup
+/rustup-init.exe
+/channel.toml
+*.exe
+
