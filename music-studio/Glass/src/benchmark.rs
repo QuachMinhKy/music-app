@@ -56,7 +56,10 @@ fn measure(gl: &Arc<glow::Context>) -> Result<(), Box<dyn std::error::Error + Se
         "OpenGL {} 405x720, frame times including glFinish",
         unsafe { gl.get_parameter_string(glow::RENDERER) }
     );
-    for quality in [1, 0, 2, 3] {
+    let mode = env::args_os().nth(2);
+    let capture = mode.as_deref() == Some(std::ffi::OsStr::new("--capture-ui"));
+    let classic = mode.as_deref() == Some(std::ffi::OsStr::new("--capture"));
+    'quality: for quality in [1, 0, 2, 3] {
         studio.app.cfg["studio_quality"] = quality.into();
         for (rate, fps) in [(1, 60), (2, 90), (3, 120), (4, 144)] {
             studio.app.cfg["studio_rate"] = rate.into();
@@ -65,6 +68,13 @@ fn measure(gl: &Arc<glow::Context>) -> Result<(), Box<dyn std::error::Error + Se
                 let t = (i as f32 / fps as f32) % 5.;
                 studio.app.menu = if i % 4 == 0 { Menu::Home } else { Menu::Closed };
                 studio.app.pos = t;
+                if capture {
+                    studio.app.cfg["reduce_motion"] = true.into();
+                    studio.app.cfg["staff_on"] = (i != 6).into();
+                    studio.options = i >= 7;
+                    studio.settings_tab = if i < 24 { stage::Tab::Staff } else { stage::Tab::Lyrics };
+                    if i >= 6 { studio.app.menu = Menu::Closed; studio.app.pos = 1.36; }
+                }
                 let start = Instant::now();
                 let mut out = ctx.run_ui(
                     egui::RawInput {
@@ -85,8 +95,7 @@ fn measure(gl: &Arc<glow::Context>) -> Result<(), Box<dyn std::error::Error + Se
                 unsafe {
                     gl.finish();
                 }
-                if quality == 1 && rate == 1 && (i == 4 || i == 5)
-                    && env::args_os().nth(2).as_deref() == Some(std::ffi::OsStr::new("--capture")) {
+                if capture && matches!(i, 4 | 5 | 6 | 23 | 39) || classic && quality == 1 && rate == 1 && matches!(i,4|5) {
                     let mut pixels = vec![0u8; 405 * 720 * 4];
                     unsafe {
                         gl.read_pixels(
@@ -99,7 +108,8 @@ fn measure(gl: &Arc<glow::Context>) -> Result<(), Box<dyn std::error::Error + Se
                             glow::PixelPackData::Slice(Some(&mut pixels)),
                         );
                     }
-                    fs::write(format!("target/preview-{i}.bgra"), pixels)?;
+                    let prefix = if capture { "glass-ui" } else { "preview" };
+                    fs::write(format!("target/{prefix}-{i}.bgra"), pixels)?;
                 }
                 if i >= 8 {
                     times.push(start.elapsed().as_secs_f64() * 1000.);
@@ -111,6 +121,7 @@ fn measure(gl: &Arc<glow::Context>) -> Result<(), Box<dyn std::error::Error + Se
                 if !studio.post.as_ref().unwrap().available() {
                     return Err("Framebuffer unavailable".into());
                 }
+                if capture && i == 39 { break 'quality; }
             }
             times.sort_by(f64::total_cmp);
             println!(

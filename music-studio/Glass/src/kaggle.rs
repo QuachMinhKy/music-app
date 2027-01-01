@@ -11,6 +11,7 @@ use std::{
 pub struct Config {
     pub enabled: bool,
     pub dataset: String,
+    pub song_index: Option<String>,
     pub private: bool,
     pub clean_cache: bool,
 }
@@ -35,6 +36,7 @@ impl Config {
             .unwrap_or(true);
         Some(Self {
             enabled,
+            song_index: obj.get("song_index").filter(|v|!v.is_null()).map(|v|v.as_str().unwrap_or("").trim().to_owned()),
             dataset,
             private,
             clean_cache,
@@ -134,8 +136,9 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-fn silent_cmd(prog: &str) -> Command {
+pub(crate) fn silent_cmd(prog: &str) -> Command {
     let mut cmd = Command::new(prog);
+    if prog == "kaggle" { cmd.env("PYTHONUTF8","1").env("PYTHONIOENCODING","utf-8"); }
     #[cfg(windows)]
     cmd.creation_flags(CREATE_NO_WINDOW);
     cmd
@@ -168,7 +171,7 @@ fn curl_download(creds: &Creds, url: &str, dest: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn maybe_unzip_single(path: &Path) -> io::Result<()> {
+pub(crate) fn maybe_unzip_single(path: &Path) -> io::Result<()> {
     let bytes = match fs::read(path) {
         Ok(b) if b.len() >= 4 && b[0] == b'P' && b[1] == b'K' && b[2] == 3 && b[3] == 4 => b,
         _ => return Ok(()),
@@ -280,6 +283,7 @@ pub fn parse_manifest(raw: &str) -> io::Result<Vec<Song>> {
             has_lyrics,
             length,
             remote_lyric_keys,
+            dataset: None,
         });
     }
     Ok(songs)
@@ -346,12 +350,14 @@ fn songs_from_file_list(names: Vec<String>) -> Vec<Song> {
             has_lyrics,
             length: 0.,
             remote_lyric_keys,
+            dataset: None,
         });
     }
     songs
 }
 
 pub fn fetch_songs(cfg: &Config, root: &Path) -> io::Result<Vec<Song>> {
+    if cfg.song_index.is_some() {return crate::store::fetch(cfg, root);}
     let creds = Creds::load(root)
         .ok_or_else(|| io::Error::other("Chưa có kaggle.json trong %USERPROFILE%\\.kaggle\\"))?;
     let manifest_dest = cache_dir().join("library.json");
@@ -398,10 +404,11 @@ pub fn fetch_songs(cfg: &Config, root: &Path) -> io::Result<Vec<Song>> {
 }
 
 pub fn ensure_cached(cfg: &Config, root: &Path, song: &Song) -> io::Result<PathBuf> {
+    if song.dataset.is_some() {return crate::store::cache(song);}
     let creds = Creds::load(root)
         .ok_or_else(|| io::Error::other("Chưa có kaggle.json trong %USERPROFILE%\\.kaggle\\"))?;
     let dir = cache_dir();
-    if cfg.clean_cache && dir.exists() && !song.path.is_file() {
+    if cfg.song_index.is_none() && cfg.clean_cache && dir.exists() && !song.path.is_file() {
         clear_cache();
     }
     fs::create_dir_all(&dir)?;
@@ -495,7 +502,7 @@ pub fn run_transfer(
     let tail = reader.join().unwrap_or_default();
     let out = output.join().unwrap_or_default();
     let out = String::from_utf8_lossy(&out);
-    if let Some(line) = out.lines().find(|s| s.contains("Dataset version creation error:")) {
+    if let Some(line) = out.lines().find(|s| s.contains("Dataset version creation error:") || s.contains("Dataset creation error:")) {
         return Err(io::Error::other(format!("Kaggle: {}", line.split_once("error:").unwrap().1.trim())));
     }
     if !status.success() {
@@ -557,6 +564,9 @@ pub fn upload_song_progress(
     words: Option<PathBuf>,
     on_progress: &mut dyn FnMut(f32, &str) -> bool,
 ) -> io::Result<Option<(String, Vec<Song>)>> {
+    if cfg.song_index.is_some() {
+        return crate::store::put(cfg, None, Some(audio), words, on_progress).map(Some);
+    }
     let stage = prepare_stage(cfg, on_progress)?;
     on_progress(0.46, "Đang chép tệp nhạc & lời...");
     let imported = library::import(&stage, audio, words)?;
@@ -598,6 +608,9 @@ pub fn edit_song_progress(
     new_lyric: Option<PathBuf>,
     on_progress: &mut dyn FnMut(f32, &str) -> bool,
 ) -> io::Result<(String, Vec<Song>)> {
+    if cfg.song_index.is_some() {
+        return crate::store::put(cfg, Some(song_key), new_audio, new_lyric, on_progress);
+    }
     let stage = prepare_stage(cfg, on_progress)?;
     let target = stage.join(song_key.replace('/', std::path::MAIN_SEPARATOR_STR));
     if !target.is_file() {
@@ -637,6 +650,7 @@ pub fn delete_song_progress(
     song_key: &str,
     on_progress: &mut dyn FnMut(f32, &str) -> bool,
 ) -> io::Result<Vec<Song>> {
+    if cfg.song_index.is_some() {return crate::store::remove(cfg, song_key, on_progress);}
     let stage = prepare_stage(cfg, on_progress)?;
     let target = stage.join(song_key.replace('/', std::path::MAIN_SEPARATOR_STR));
     if !target.exists() {

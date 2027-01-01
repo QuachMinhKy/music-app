@@ -216,6 +216,7 @@ impl App {
         let (key, _, default) = TONES[index];
         self.cfg[key].as_i64().unwrap_or(default as i64).clamp(0, 100) as i32
     }
+    pub fn home_groups(&self) -> [bool; 5] { self.expanded }
     fn home_rows(&self) -> impl Iterator<Item = usize> + '_ {
         GROUPS.iter().enumerate().flat_map(|(g, &(_, ids))| {
             std::iter::once(FIRST_GROUP + g)
@@ -294,8 +295,13 @@ impl App {
                     vec![]
                 }
                 Err(e) => {
-                    init_notice = Some((format!("Kaggle lỗi, dùng local: {e}"), Instant::now()));
-                    scan(&dir)
+                    if kcfg.song_index.is_some() {
+                        init_notice = Some((format!("Danh mục ngoại tuyến: {e}"), Instant::now()));
+                        crate::store::fallback(kcfg).unwrap_or_default()
+                    } else {
+                        init_notice = Some((format!("Kaggle lỗi, dùng local: {e}"), Instant::now()));
+                        scan(&dir)
+                    }
                 }
             }
         } else {
@@ -800,17 +806,7 @@ impl App {
                 return;
             }
             let title = self.songs[i].title.clone();
-            let song_clone = Song {
-                path: self.songs[i].path.clone(),
-                key: self.songs[i].key.clone(),
-                label: self.songs[i].label.clone(),
-                title: self.songs[i].title.clone(),
-                subtitle: self.songs[i].subtitle.clone(),
-                search_text: self.songs[i].search_text.clone(),
-                has_lyrics: self.songs[i].has_lyrics,
-                length: self.songs[i].length,
-                remote_lyric_keys: self.songs[i].remote_lyric_keys.clone(),
-            };
+            let song_clone = self.songs[i].clone();
             let root = self.root.clone();
             let status = Arc::new(Mutex::new(JobStatus {
                 cancel_requested: false,
@@ -1248,9 +1244,9 @@ impl App {
                 self.song_query.clear();
                 self.song_filter = SongFilter::All;
                 if let Some(i) = self.songs.iter().position(|s| s.key == key) {
-                    self.idx = i;
+                    if self.audio.sink.is_none() { self.idx = i; }
                     self.notice(format!(
-                        "Đã tải lên Kaggle: {} (chờ vài giây để phát)",
+                        "Đã thêm vào Kaggle: {}",
                         self.songs[i].title
                     ));
                 } else {
@@ -1332,6 +1328,7 @@ impl App {
                 self.sfx(Sfx::Select);
             }
             Some(JobResult::Deleted { key, remote }) => {
+                let playing_key = self.song().map(|s| s.key.clone());
                 if self.songs.get(self.idx).is_some_and(|s| s.key == key) {
                     self.audio.sink = None;
                     self.pos = 0.;
@@ -1354,9 +1351,8 @@ impl App {
                 } else {
                     self.songs = scan(&self.music_dir());
                 }
-                if self.idx >= self.songs.len() {
-                    self.idx = self.songs.len().saturating_sub(1);
-                }
+                self.idx = self.songs.iter().position(|s| Some(&s.key) == playing_key.as_ref())
+                    .unwrap_or_else(||self.idx.min(self.songs.len().saturating_sub(1)));
                 let max_len = self.items().len();
                 if self.cursor >= max_len {
                     self.cursor = max_len.saturating_sub(1);

@@ -28,6 +28,7 @@ pub fn fold_vi(s: &str) -> String {
         })
         .collect()
 }
+#[derive(Clone)]
 pub struct Song {
     pub path: PathBuf,
     pub key: String,
@@ -38,6 +39,7 @@ pub struct Song {
     pub has_lyrics: bool,
     pub length: f32,
     pub remote_lyric_keys: Vec<String>,
+    pub dataset: Option<String>,
 }
 pub fn scan(root: &Path) -> Vec<Song> {
     let mut songs = vec![];
@@ -50,53 +52,58 @@ pub fn scan(root: &Path) -> Vec<Song> {
         if !AUDIO.contains(&ext(&path).as_str()) || !path.is_file() {
             continue;
         }
-        let key = path
-            .strip_prefix(root)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
-        let mut label = path.file_stem().unwrap().to_string_lossy().into_owned();
-        let mut artist = String::new();
-        let mut album = String::new();
-        let mut length = 0.;
-        if let Ok(f) = lofty::read_from_path(&path) {
-            length = f.properties().duration().as_secs_f32();
-            if let Some(tag) = f.primary_tag().or_else(|| f.first_tag()) {
-                album = clean(&tag.album().unwrap_or_default());
-                if let Some(t) = tag.title().filter(|x| !x.trim().is_empty()) {
-                    label = t.into_owned()
-                }
-                if let Some(a) = tag.artist().filter(|x| !x.trim().is_empty()) {
-                    artist = clean(&a);
-                }
-            }
-        }
-        let title = clean(&label);
-        let subtitle = [artist.as_str(), album.as_str()]
-            .into_iter()
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" • ");
-        if !artist.is_empty() {
-            label += &format!(" - {artist}")
-        }
-        let has_lyrics = ["lrc", "json"]
-            .iter()
-            .any(|ext| path.with_extension(ext).is_file());
-        let search_text = fold_vi(&format!("{title} {subtitle} {key}"));
-        songs.push(Song {
-            title,
-            subtitle,
-            search_text,
-            has_lyrics,
-            path,
-            key,
-            label: clean(&label),
-            length,
-            remote_lyric_keys: vec![],
-        });
+        songs.push(describe(root, path));
     }
     songs
+}
+
+pub fn describe(root: &Path, path: PathBuf) -> Song {
+    let key = path
+        .strip_prefix(root)
+        .unwrap_or(&path)
+        .to_string_lossy()
+        .replace('\\', "/");
+    let mut label = path.file_stem().unwrap().to_string_lossy().into_owned();
+    let mut artist = String::new();
+    let mut album = String::new();
+    let mut length = 0.;
+    if let Ok(f) = lofty::read_from_path(&path) {
+        length = f.properties().duration().as_secs_f32();
+        if let Some(tag) = f.primary_tag().or_else(|| f.first_tag()) {
+            album = clean(&tag.album().unwrap_or_default());
+            if let Some(t) = tag.title().filter(|x| !x.trim().is_empty()) {
+                label = t.into_owned()
+            }
+            if let Some(a) = tag.artist().filter(|x| !x.trim().is_empty()) {
+                artist = clean(&a);
+            }
+        }
+    }
+    let title = clean(&label);
+    let subtitle = [artist.as_str(), album.as_str()]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" • ");
+    if !artist.is_empty() {
+        label += &format!(" - {artist}")
+    }
+    let has_lyrics = ["lrc", "json"]
+        .iter()
+        .any(|ext| path.with_extension(ext).is_file());
+    let search_text = fold_vi(&format!("{title} {subtitle} {key}"));
+    Song {
+        title,
+        subtitle,
+        search_text,
+        has_lyrics,
+        path,
+        key,
+        label: clean(&label),
+        length,
+        remote_lyric_keys: vec![],
+        dataset: None,
+    }
 }
 #[derive(Debug)]
 struct Word {

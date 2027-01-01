@@ -330,6 +330,8 @@ struct Studio {
     last_grid_rect: Rect,
     last_cell: Vec2,
     options: bool,
+    settings_tab: stage::Tab,
+    menu_motion: glass::MenuMotion,
     bounce_input: Option<String>,
     scroll_accum: f32,
     particles: Vec<Particle>,
@@ -363,6 +365,8 @@ impl Studio {
             last_grid_rect: Rect::NOTHING,
             last_cell: Vec2::new(10.0, 20.0),
             options: false,
+            settings_tab: stage::Tab::default(),
+            menu_motion: glass::MenuMotion::default(),
             bounce_input: None,
             scroll_accum: 0.0,
             particles: (0..96).map(Particle::seed).collect(),
@@ -1090,6 +1094,7 @@ impl Studio {
         sync_scroll(&mut self.app, rows);
 
         let elapsed = self.start.elapsed().as_secs_f32();
+        self.menu_motion.update(&self.app, elapsed);
         self.edge_time += dt * self.app.edge_speed();
         let count = stage::count(&self.app);
 
@@ -1187,7 +1192,9 @@ impl Studio {
                         origin + Vec2::new(1.45 * cell_w, 1.56 * cell_h),
                         Pos2::new(origin.x + grid_w - 1.45 * cell_w, origin.y + menu_bot),
                     );
-                    glass::panel(&painter, menu_rect, default_bg, accent, cell_h * 0.62);
+                    let shift = self.menu_motion.offset(cell_h);
+                    glass::panel(&painter, menu_rect.translate(shift), default_bg, accent, cell_h * 0.62);
+                    self.menu_motion.last_panel = Some(menu_rect);
                 }
 
                 // Layer 2: Original CMD Frame Cell backgrounds (restored 100%!) ──
@@ -1211,7 +1218,7 @@ impl Studio {
                         let mut opacity = 0.87;
                         if frame.selected_row == Some(y) {
                             let id = egui::Id::unique("menu_selection");
-                            let y_anim = ctx.animate_value_with_time(id, y as f32, 0.105);
+                            let y_anim = if self.app.on("reduce_motion") { y as f32 } else { ctx.animate_value_with_time(id, y as f32, 0.105) };
                             let offset = (y_anim - y as f32).clamp(-1., 1.);
                             painter.rect_filled(r.translate(Vec2::new(0., offset * cell_h)).shrink(0.6),
                                 (cell_h * 0.24) as u8, alpha(accent, 0.12 * offset.abs()));
@@ -1302,6 +1309,26 @@ impl Studio {
                 let font_size = (cell_h * 0.80).min(cell_w * 1.56).max(3.0);
                 let grid_font = FontId::monospace(font_size);
                 let menu_font = post::font(&painter, font_size);
+                let mut menu_painter = painter.clone();
+                let motion = &mut self.menu_motion;
+                let shift = motion.offset(cell_h);
+                if self.app.menu == Menu::Closed && !self.app.show_help {
+                    if motion.progress < 1. {
+                        if let Some(rect) = motion.last_panel {
+                            menu_painter.set_opacity(1. - motion.progress);
+                            let out = Vec2::new(0., -cell_h * motion.progress * 0.5);
+                            menu_painter.rect_filled(rect.translate(out), (cell_h*0.62) as u8, default_bg);
+                            for line in &motion.last_lines {
+                                glass::menu_line(&menu_painter, line, origin+out, self.last_cell, accent, false);
+                            }
+                        }
+                    } else {
+                        motion.last_panel = None;
+                        motion.last_lines.clear();
+                    }
+                }
+                menu_painter.set_opacity(0.26 + 0.74 * motion.progress);
+                motion.scrollbar(&painter, &frame, origin, self.last_cell, elapsed, accent);
                 let mut last_ink = None;
                 let mut buf = [0u8; 4];
 
@@ -1310,7 +1337,7 @@ impl Studio {
                     let row_base = y * cols;
                     let menu_line = frame.menu_text.iter().find(|line| line.row == y);
                     if let Some(line) = menu_line {
-                        glass::menu_line(&painter, line, origin, self.last_cell, accent, frame.selected_row == Some(y));
+                        glass::menu_line(&menu_painter, line, origin + shift, self.last_cell, accent, frame.selected_row == Some(y));
                     }
                     let in_wave_row =
                         replace_wave_with_gpu && y >= wave_top && y < wave_top + wave_rows;
@@ -1384,6 +1411,9 @@ impl Studio {
                     search::draw(ui, &mut self.app, grid_rect, self.last_cell, accent, default_bg, self.options);
                 }
 
+                if self.app.menu != Menu::Closed {
+                    self.menu_motion.last_lines = frame.menu_text;
+                }
                 // Verify real OS cursor when a pop-up tab is extended so fast mouse-leave always retracts cleanly,
                 // while never false-triggering when another window covers ours!
                 let os_cursor = self.verified_os_cursor(&ctx, area);
@@ -1426,7 +1456,7 @@ impl Studio {
             });
 
         if self.options {
-            stage::settings(ui, &mut self.app, &mut self.options, &mut self.bounce_input);
+            stage::settings(ui, &mut self.app, &mut self.options, &mut self.bounce_input, &mut self.settings_tab, self.last_grid_rect);
         }
         if !self.options {
             self.bounce_input = None;
@@ -1434,6 +1464,12 @@ impl Studio {
         let mut fps = stage::fps(&self.app);
         if !ctx.input(|i| i.focused || i.pointer.hover_pos().is_some()) {
             fps = fps.min(30);
+        }
+        if self.app.cfg["idle_saver"] != false && !self.app.playing() && !self.options
+            && self.app.menu == Menu::Closed && self.app.job.is_none()
+            && self.tabs.iter().all(|tab| tab.lift == 0.)
+            && !ctx.input(|i| i.pointer.any_down() || i.pointer.delta() != Vec2::ZERO) {
+            fps = fps.min(24);
         }
         let period = Duration::from_secs_f64(1.0 / fps as f64);
         ctx.request_repaint_after(period.saturating_sub(self.last_frame.elapsed()));
@@ -1758,6 +1794,30 @@ fn main() -> eframe::Result<()> {
 }
 
 #[test]
+fn settings_tabs_render_at_portrait_landscape_and_compact_sizes() {
+    let ctx = egui::Context::default();
+    let mut s = Studio::new(&ctx, App::new(env::temp_dir().join("glass-tabs-render")));
+    s.options = true;
+    for (width,height,aspect) in [(405.,720.,"9:16"),(800.,400.,"2:1"),(320.,260.,"Gốc")] {
+        s.app.cfg["window_aspect"] = aspect.into();
+        let screen = Rect::from_min_size(Pos2::ZERO,Vec2::new(width,height));
+        for (tab,_) in stage::TABS {
+            s.settings_tab = tab;
+            for _ in 0..2 {
+                let raw = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+                let output = ctx.run_ui(raw, |ui| s.render(ui));
+                assert!(s.options);
+                for prim in ctx.tessellate(output.shapes, output.pixels_per_point) {
+                    if let egui::epaint::Primitive::Mesh(mesh) = prim.primitive {
+                        assert!(mesh.is_valid() && mesh.vertices.iter().all(|v| v.pos.is_finite()));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn aspect_switch_round_trip() {
     let dir = std::env::temp_dir().join(format!("studio-aspect-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -1958,6 +2018,52 @@ fn render_studio() {
 }
 
 #[test]
+fn private_index_keeps_legacy_and_stable_keys() {
+    use serde_json::json;
+    let cfg=music::kaggle::Config::from_json(&json!({"kaggle":{
+        "enabled":true,"dataset":"owner/old","song_index":"owner/glass-index"
+    }})).unwrap();
+    let mut data=json!({"version":2,"revision":"1","legacy":"owner/old","songs":[
+        {"key":"old/old.mp3","lyrics":["old/old.json"]},
+        {"key":"new/new.mp3","title":"Bài mới","dataset":"owner/glass-track-new",
+         "audio":"audio.mp3","lyrics":["audio.lrc"],"revision":"r1"}
+    ]});
+    let songs=music::store::parse(&cfg,&data).unwrap();
+    assert!(songs[0].dataset.is_none());
+    assert_eq!(songs[1].dataset.as_deref(),Some("owner/glass-track-new"));
+    assert_eq!(songs[1].key,"new/new.mp3");
+    assert!(songs[1].search_text.contains("bai moi"));
+    assert_eq!(songs[1].path.with_extension("lrc"),music::kaggle::cache_dir().join(&songs[1].remote_lyric_keys[0]));
+    data["songs"][1]["revision"]="r2".into();
+    data["songs"][1]["audio"]="audio.flac".into();
+    let updated=music::store::parse(&cfg,&data).unwrap();
+    assert_eq!(updated[1].key,songs[1].key);
+    assert_ne!(updated[1].path.parent(),songs[1].path.parent());
+    for (field,bad) in [("dataset","another/glass-track-new"),("key","../outside.mp3"),("key","old/old.mp3"),("audio","../audio.mp3"),("revision","..")] {
+        let mut invalid=data.clone();
+        invalid["songs"][1][field]=bad.into();
+        assert!(music::store::parse(&cfg,&invalid).is_err());
+    }
+}
+
+#[test]
+#[ignore = "requires the configured Kaggle account; only reads catalog metadata"]
+fn configured_kaggle_catalog() {
+    let root=root();
+    let raw=fs::read_to_string(root.join("studio-glass.json")).unwrap();
+    let cfg=music::kaggle::Config::from_json(&serde_json::from_str(&raw).unwrap()).unwrap();
+    assert!(cfg.song_index.is_some());
+    let songs=music::kaggle::fetch_songs(&cfg,&root).unwrap();
+    let offline=music::store::fallback(&cfg).unwrap();
+    assert_eq!(songs.len(),offline.len());
+    println!("catalog={} independent={}",songs.len(),songs.iter().filter(|s|s.dataset.is_some()).count());
+    for song in songs.iter().filter(|s|s.dataset.is_some() && s.path.is_file()) {
+        let lines=music::library::lyrics(&song.path,&music::kaggle::cache_dir());
+        println!("cached={} lyric_lines={}", song.key, lines.len());
+    }
+}
+
+#[test]
 fn kaggle_child_fixture() {
     use std::io::Write;
     match env::var("STUDIO_TEST_TRANSFER").as_deref() {
@@ -1968,6 +2074,7 @@ fn kaggle_child_fixture() {
             }
         }
         Ok("error") => println!("Dataset version creation error: rejected"),
+        Ok("create_error") => println!("Dataset creation error: rejected"),
         Ok("stalled" | "cancel") => std::thread::sleep(Duration::from_secs(30)),
         _ => {}
     }
@@ -1984,6 +2091,7 @@ fn kaggle_transfer_drains_output_and_times_out() {
     };
     run("verbose", Duration::from_secs(8)).unwrap();
     assert!(run("error", Duration::from_secs(8)).unwrap_err().to_string().contains("rejected"));
+    assert!(run("create_error", Duration::from_secs(8)).is_err());
     let start = Instant::now();
     assert_eq!(run("stalled", Duration::from_millis(400)).unwrap_err().kind(), std::io::ErrorKind::TimedOut);
     assert!(start.elapsed() < Duration::from_secs(5));

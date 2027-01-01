@@ -73,254 +73,11 @@ fn tone(a: &App, accent: Color32, index: usize) -> Color32 {
     mix(background(a), ink, amount)
 }
 
-pub fn settings(ui: &mut egui::Ui, a: &mut App, open: &mut bool, draft: &mut Option<String>) {
-    let base = background(a);
-    let accent = Look::read(a).accent(a);
-    egui::Window::new("Glass   ·   Cài đặt   F10")
-        .frame(EguiFrame::new().fill(alpha(mix(base,accent,0.065),0.98))
-            .corner_radius(16).inner_margin(14).stroke(Stroke::new(1.,alpha(accent,0.45))))
-        .open(open)
-        .resizable(true)
-        .vscroll(true)
-        .default_width(350.)
-        .show(ui, |ui| {
-            let family = lyric_family(a);
-            for font in ui.style_mut().text_styles.values_mut() {
-                if font.family != FontFamily::Monospace { font.family = family.clone(); }
-            }
-            ui.spacing_mut().item_spacing = vec2(7.,7.);
-            let visuals = ui.visuals_mut();
-            visuals.selection.bg_fill = mix(base,accent,0.38);
-            visuals.selection.stroke.color = mix(accent,Color32::WHITE,0.85);
-            visuals.widgets.hovered.bg_fill = mix(base,accent,0.32);
-            visuals.widgets.inactive.bg_fill = mix(base,accent,0.15);
-            visuals.extreme_bg_color = base;
-            visuals.hyperlink_color = accent;
-            let mut dirty = false;
-            ui.horizontal_wrapped(|ui| {
-                let (bounds,_) = ui.allocate_exact_size(vec2(18.,18.), egui::Sense::hover());
-                glass::icon(ui.painter(),icons::SETTINGS,bounds.center(),16.,accent,false);
-                ui.label("Tỉ lệ · F7");
-                for label in ["Gốc", "2:1", "9:16"] {
-                    if ui.selectable_label(a.aspect_label() == label, label).clicked() {
-                        a.set_aspect(label);
-                    }
-                }
-            });
-            let selected = a.theme_index();
-            let mut choice = selected;
-            egui::ComboBox::from_label("Giao diện")
-                .selected_text(a.theme().map_or("Tùy chỉnh", |th| th.name))
-                .width(204.)
-                .height(280.)
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut choice, 0, "Tùy chỉnh");
-                    for (i, th) in music::catalog::THEMES.iter().enumerate() {
-                        ui.horizontal(|ui| {
-                            let (rect, _) = ui.allocate_exact_size(vec2(48., 16.), egui::Sense::hover());
-                            for (j, color) in th.colors.iter().enumerate() {
-                                let center = rect.left_center() + vec2(8. + 16. * j as f32, 0.);
-                                ui.painter().circle_filled(center, 6.5, rgb(*color));
-                            }
-                            ui.selectable_value(&mut choice, i + 1, th.name);
-                        });
-                    }
-                });
-            if choice != selected {
-                a.set_theme(choice);
-                if a.menu == Menu::Themes {
-                    a.cursor = choice + 1;
-                } else if a.menu == Menu::Borders {
-                    a.cursor = 1;
-                    a.scroll = 0;
-                }
-            }
-            dirty |= Look::controls(ui, a);
-            {
-                let current = a.edge_style();
-                egui::ComboBox::from_label("Kiểu viền")
-                    .selected_text(THEME_EDGES[current].1)
-                    .width(185.)
-                    .show_ui(ui, |ui| {
-                        for (i, &(id, name)) in THEME_EDGES.iter().enumerate() {
-                            if ui.selectable_label(i == current, name).clicked() {
-                                a.cfg["border_id"] = id.into();
-                                dirty = true;
-                            }
-                        }
-                    });
-                let mut speed = a.edge_speed();
-                if ui.add(egui::Slider::new(&mut speed, 0.25..=3.).step_by(0.05)
-                    .suffix("×").text("Tốc độ viền")).changed() {
-                    a.cfg["edge_speed"] = speed.into();
-                    dirty = true;
-                }
-                let mut tone = a.edge_tone() * 100.;
-                if ui.add(egui::Slider::new(&mut tone, -100.0..=100.0).step_by(1.)
-                    .suffix("%").text("Đậm ↔ Nhạt riêng viền")).changed() {
-                    a.cfg["edge_tone"] = (tone / 100.).into();
-                    dirty = true;
-                }
-                ui.separator();
-            }
-            for (key, label, items, default) in [
-                (
-                    "studio_quality",
-                    "Đồ họa",
-                    &["Thấp", "Vừa", "Cao", "Ultra"][..],
-                    1,
-                ),
-                ("studio_rate", "FPS", &["30", "60", "90", "120", "144"], 1),
-                (
-                    "studio_bg",
-                    "Nền",
-                    &["Gốc", "Cực quang", "Sóng sáng", "Hoàng hôn"],
-                    0,
-                ),
-                ("staff_rows", "Số khuông", &["1", "2", "3", "4"], 1),
-                ("staff_size", "Dòng kẻ", &["5", "3", "1"], 0),
-                ("note_size", "Nốt", &["Nhỏ", "Vừa", "Lớn", "Rất lớn"], 1),
-            ] {
-                let base = usize::from(key == "staff_rows");
-                let idx = (a.cfg[key].as_u64().unwrap_or(default) as usize).saturating_sub(base);
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(label);
-                    for (j, name) in items.iter().enumerate() {
-                        if ui.selectable_label(idx == j, *name).clicked() {
-                            a.cfg[key] = (base + j).into();
-                            if matches!(key, "staff_rows" | "staff_size" | "note_size") {
-                                a.cfg["staff_on"] = true.into();
-                            }
-                            dirty = true;
-                        }
-                    }
-                });
-            }
-            let mut face = match lyric_family(a) {
-                FontFamily::Name(name) => name.to_string(),
-                _ => "Mặc định".to_owned(),
-            };
-            egui::ComboBox::from_label("Font lyric & menu")
-                .selected_text(&face)
-                .width(204.)
-                .height(280.)
-                .show_ui(ui, |ui| {
-                    for name in std::iter::once("Mặc định").chain(LYRIC_FONTS.iter().map(|f| f.0)) {
-                        let family = if name == "Mặc định" {
-                            FontFamily::Proportional
-                        } else {
-                            FontFamily::Name(name.into())
-                        };
-                        let sample = egui::RichText::new(name).font(FontId::new(15., family));
-                        if ui.selectable_value(&mut face, name.to_owned(), sample).changed() {
-                            a.cfg["lyric_font"] = name.into();
-                            dirty = true;
-                        }
-                    }
-                });
-            egui::Frame::new().fill(background(a)).corner_radius(8).inner_margin(8)
-                .show(ui, |ui| {
-                    let mut sample = egui::text::LayoutJob::default();
-                    let accent = Look::read(a).accent(a);
-                    let sung = sung_ink(lyric_color(a, accent, 0., 0.));
-                    for (text, color) in [("Ánh trăng ", sung), ("dịu dàng", tone(a, accent, 0))] {
-                        sample.append(text, 0., egui::TextFormat::simple(FontId::new(21., lyric_family(a)), color));
-                    }
-                    ui.label(sample);
-                });
-            ui.horizontal_wrapped(|ui| {
-                ui.label("Màu chữ lyric");
-                let cur_id = a.lyric_color_id();
-                for &(id, name) in music::app::LYRIC_COLORS {
-                    if ui.selectable_label(cur_id == id, name).clicked() {
-                        a.cfg["lyric_color"] = id.into();
-                        dirty = true;
-                    }
-                }
-            });
-            for (key, label, def) in [
-                ("staff_on", "Hiện khuông nhạc", false),
-                (
-                    "studio_lyrics",
-                    "Lời hát mượt (tắt để dùng hiệu ứng chữ cổ điển)",
-                    true,
-                ),
-            ] {
-                let mut v = a.cfg[key].as_bool().unwrap_or(def);
-                if ui.checkbox(&mut v, label).changed() {
-                    a.cfg[key] = v.into();
-                    dirty = true;
-                }
-            }
-            if a.preview_theme().is_some() {
-                let mut tint = tint(a) * 100.;
-                if ui.add(egui::Slider::new(&mut tint, 0.0..=100.).suffix("%").text("Sắc màu nền")).changed() {
-                    a.cfg["studio_tint"] = (tint/100.).into();
-                    dirty = true;
-                }
-            }
-            for (key, label) in [
-                ("studio_speed", "Tốc độ nền rơi (hạt)"),
-                ("studio_snow", "Cỡ tuyết"),
-                ("studio_light", "Độ sáng nền"),
-            ] {
-                let mut v = value(a, key);
-                if ui
-                    .add(egui::Slider::new(&mut v, 0.0..=2.0).text(label))
-                    .changed()
-                {
-                    a.cfg[key] = v.into();
-                    dirty = true;
-                }
-            }
-            ui.separator();
-            ui.strong("Độ đậm theo giao diện");
-            for (i, &(key, label, _)) in music::app::TONES.iter().enumerate() {
-                let mut value = a.strength(i);
-                if ui.add(egui::Slider::new(&mut value, 0..=100).suffix("%").text(label)).changed() {
-                    a.cfg[key] = value.into();
-                    dirty = true;
-                }
-            }
-            if ui.button("Khôi phục độ đậm mặc định").clicked() {
-                for &(key, _, default) in &music::app::TONES {
-                    a.cfg[key] = default.into();
-                }
-                dirty = true;
-            }
-            let accent = Look::read(a).accent(a);
-            dirty |= bounce_control(ui, a, draft);
-            ui.label("Xem trước · Màu sắc và độ cao nảy");
-            let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 94.), egui::Sense::hover());
-            let p = ui.painter().with_clip_rect(r.intersect(ui.clip_rect()));
-            let t = ui.input(|i| i.time.rem_euclid(2.4)) as f32;
-            let middle = r.center().y - 4.;
-            let g = 9.;
-            let waiting = tone(a, accent, 0);
-            for k in -2..=2 {
-                let y = middle + k as f32*g;
-                draw_vignette_staff_line(&p, r.left(), r.right(), y, tone(a, accent, 1), None, &[]);
-            }
-            draw_treble_clef(&p, r.left()+18., middle, g, tone(a, accent, 2));
-            let family = lyric_family(a);
-            let step = (r.width() - 38.) / 6.;
-            for (i, word) in ["Cùng", "nghe", "nhạc", "mỗi", "ngày", "nhé"].iter().enumerate() {
-                let at = i as f32 * 0.4;
-                let b = word_bounce((t-at).rem_euclid(2.4), 0., 0.4, a.bounce_height());
-                let x = r.left()+38.+(r.width()-38.)*(i as f32+0.5)/6.;
-                let rest = middle + (1. - (i%3) as f32)*g;
-                let rad = radius(g, a.note_size());
-                let (y, ty) = pair_positions(rest, middle + 34., r.top(), g, rad, 0.4, b);
-                let ink = lyric_color(a, accent, t.min(at + 0.4), i as f32);
-                let color = timed_color(t, at, ink, waiting, background(a));
-                draw_musical_note(&p, pos2(x,y), rad, g, 0.4, color, 0);
-                label(&p, &family, pos2(x, ty), word, 13., step.max(1.), color, b > 0.);
-            }
-            if dirty {
-                a.save();
-            }
-        });
-}
+#[path = "settings.rs"]
+mod settings_ui;
+pub use settings_ui::{settings, Tab};
+#[cfg(test)]
+pub use settings_ui::TABS;
 
 pub fn lyric_color(a: &App, base: Color32, t: f32, seed: f32) -> Color32 {
     match a.lyric_color_id() {
@@ -675,6 +432,97 @@ pub fn lights(
         distance += length;
     }
 }
+// Percentages are saved directly so old configurations use the defaults below.
+const MOTION: &[(&str, &str, f32, f32, f32)] = &[
+    ("lyric_scale", "Cỡ chữ", 70., 125., 100.),
+    ("word_space", "Khoảng cách từ", 50., 180., 100.),
+    ("line_space", "Khoảng cách dòng", 80., 135., 100.),
+    ("word_zoom", "Phóng chữ đang hát", 100., 110., 106.),
+    ("lyric_glow", "Ánh sáng chữ", 0., 150., 85.),
+    ("bounce_speed", "Tốc độ rơi", 60., 180., 100.),
+    ("rebound", "Độ đàn hồi", 0., 35., 10.),
+    ("rail_width", "Độ dày đường kẻ", 50., 220., 100.),
+    ("rail_opacity", "Độ hiện đường kẻ", 0., 100., 90.),
+];
+
+fn setting(a: &App, key: &str) -> f32 {
+    let &(_, _, lo, hi, default) = MOTION.iter().find(|v| v.0 == key).unwrap();
+    a.cfg[key].as_f64().map_or(default, |v| (v as f32).clamp(lo, hi))
+}
+
+fn ratio(a: &App, key: &str) -> f32 { setting(a, key) / 100. }
+
+fn rail_style(a: &App) -> (f32, f32) {
+    (ratio(a, "rail_width"), ratio(a, "rail_opacity"))
+}
+
+fn ease(t: f32) -> f32 {
+    let u = t.clamp(0., 1.);
+    u * u * (3. - 2. * u)
+}
+
+fn motion(a: &App, now: f32, at: f32, end: f32) -> f32 {
+    let height = a.bounce_height();
+    if now <= at || height == 0. || now >= end.max(at + 0.55) + 3. { return 0.; }
+    let duration = (end - at).clamp(0.14, 3.2);
+    let rise = (duration * 0.16).clamp(0.075, 0.115);
+    let fall = (duration - rise).max(0.42);
+    let t = now - at;
+    let local = t.min(rise) + (t - rise).max(0.) * ratio(a, "bounce_speed");
+    let tail = (local - rise - fall) / 0.20;
+    if (0.0..1.).contains(&tail) {
+        height * ratio(a, "rebound") * (std::f32::consts::PI * tail).sin().powi(2)
+    } else {
+        word_bounce(local, 0., duration, height)
+    }
+}
+
+// Clip only the colored copy of the glyphs. No background or shadow is painted.
+fn sing_word(p: &Painter, a: &App, family: &FontFamily, center: Pos2, word: &str,
+             size: f32, width: f32, ink: Color32, waiting: Color32, phase: f32) {
+    if word.is_empty() || width <= 0. { return; }
+    let active = (0.0..1.).contains(&phase);
+    let zoom = if active {
+        1. + (ratio(a, "word_zoom") - 1.) * (phase * std::f32::consts::PI).sin().powi(2)
+    } else { 1. };
+    let layout = |size| p.layout_no_wrap(word.into(), FontId::new(size, family.clone()), ink);
+    let mut g = layout(size * zoom);
+    if g.size().x > width {
+        g = layout(size * zoom * width / g.size().x);
+    }
+    let start = center - g.size() * 0.5;
+    if !active {
+        p.galley(start, g, ink);
+        return;
+    }
+    let mut sung = p.clone();
+    if a.cfg["word_sweep"] != false {
+        let mut left = p.clip_rect();
+        let mut right = left;
+        let cut = start.x + g.mesh_bounds.left() + phase * g.mesh_bounds.width();
+        left.max.x = left.max.x.min(cut);
+        right.min.x = right.min.x.max(cut);
+        p.with_clip_rect(right).galley_with_override_text_color(start, g.clone(), waiting);
+        sung = p.with_clip_rect(left);
+    }
+    let intensity = ratio(a, "lyric_glow");
+    if intensity > 0. {
+        let mut halo = sung.clone();
+        halo.multiply_opacity(intensity.min(1.));
+        let radius = (g.size().y * 0.075 * intensity).clamp(0.6, 4.);
+        if post::halo(&halo).0 == 0 {
+            // The global GPU bloom has no per-word gain. Add a local, tinted halo.
+            let glow = alpha(ink, 0.12 * intensity * Look::read(a).glow);
+            for offset in [vec2(0.,radius),vec2(0.,-radius),vec2(radius,0.),vec2(-radius,0.)] {
+                halo.galley_with_override_text_color(start + offset, g.clone(), glow);
+            }
+        } else {
+            glass::bloom(&halo, start, &g, ink, radius);
+        }
+    }
+    sung.galley(start, g, ink);
+}
+
 fn label(
     p: &Painter,
     family: &FontFamily,
@@ -683,7 +531,6 @@ fn label(
     size: f32,
     width: f32,
     c: Color32,
-    lit: bool,
 ) {
     if s.is_empty() {
         return;
@@ -694,9 +541,6 @@ fn label(
         g = layout(size * width / g.size().x);
     }
     let start = at - g.size() * 0.5;
-    if lit {
-        glow_text(p, start, &g, c);
-    }
     p.galley(start, g, c);
 }
 
@@ -713,10 +557,6 @@ fn staff_note_lyric_color(now: f32, at: f32, word_col: Color32, waiting: Color32
     }
 }
 
-fn glow_text(p: &Painter, at: Pos2, g: &std::sync::Arc<egui::Galley>, c: Color32) {
-    glass::bloom(p, at, g, c, (g.size().y * 0.075).clamp(1., 3.));
-    p.galley_with_override_text_color(at + vec2(0.65, 0.), g.clone(), c);
-}
 fn layout_width(p: &Painter, s: &str, font: FontId) -> f32 {
     p.layout_no_wrap(s.into(), font, Color32::WHITE).size().x
 }
@@ -974,12 +814,20 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
     let p = p.with_clip_rect(r);
     let now = a.pos + a.offset();
     let stage_bg = background(a);
-    let bounce_mul = a.bounce_height();
+    let scale = ratio(a, "lyric_scale");
     let family = lyric_family(a);
     let idx = a.lines.partition_point(|l| l.at <= now);
     let waiting = tone(a, c, 0);
     if !a.staff_visible() {
-        let size = (r.height() / 7.).min(r.width() / 18.);
+        let size = (r.height() / 7.).min(r.width() / 18.) * scale;
+        let spacing = size * 1.23 * ratio(a, "line_space");
+        let slide = if a.on("reduce_motion") || idx == 0 {
+            0.
+        } else {
+            let at = a.lines[idx - 1].at;
+            let duration = a.lines.get(idx).map_or(0.24, |next| (next.at - at).clamp(0.01, 0.24));
+            1. - ease((now - at) / duration)
+        };
         for delta in -3i32..=3 {
             if delta > 0 && !a.show_next_line() {
                 continue;
@@ -995,29 +843,27 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             if current {
                 let wtimes = l.word_times(next, a.on("music_show_rest"));
                 let chars: Vec<char> = l.text.chars().collect();
-                let font_sz = size * 0.89;
-                let max_w = r.width() * 0.97;
-                let base_w = layout_width(&p, &l.text, FontId::new(font_sz, family.clone()));
-                let scaled_sz = if base_w > max_w && base_w > 0.0 {
-                    font_sz * max_w / base_w
-                } else {
-                    font_sz
-                };
-                let font = FontId::new(scaled_sz, family.clone());
-                let total_w = layout_width(&p, &l.text, font.clone());
-                let start_x = r.center().x - total_w * 0.5;
-                let base_y = r.center().y;
+                let font_sz = size * (0.89 - slide * 0.35);
+                let font = FontId::new(font_sz, family.clone());
+                let gap = layout_width(&p, " ", font.clone()) * ratio(a, "word_space");
+                let words: Vec<_> = wtimes.iter().map(|&(ws, we, _)| {
+                    let word: String = chars[ws..we].iter().collect();
+                    let width = layout_width(&p, &word, font.clone());
+                    (word, width)
+                }).collect();
+                let total = words.iter().map(|w| w.1).sum::<f32>() + gap * words.len().saturating_sub(1) as f32;
+                let fit = (r.width() * 0.97 / total.max(1.)).min(1.);
+                let scaled_sz = font_sz * fit;
+                let mut x = r.center().x - total * fit * 0.5;
+                let base_y = r.center().y + spacing * slide;
 
-                for (wi, &(ws, we, w_at)) in wtimes.iter().enumerate() {
-                    let word_str: String = chars[ws..we].iter().collect();
+                for (wi, &(_, _, w_at)) in wtimes.iter().enumerate() {
                     let w_end = wtimes
                         .get(wi + 1)
                         .map_or_else(|| l.display_end().max(w_at + 0.35), |t| t.2.max(w_at + 0.14));
-                    let prefix_str: String = chars[..ws].iter().collect();
-                    let wx = start_x + layout_width(&p, &prefix_str, font.clone());
-                    let b = word_bounce(now, w_at, w_end, bounce_mul);
-                    let wy = base_y - (b * scaled_sz * 0.32).min(size * 1.35);
-                    let lit = now >= w_at && now < w_end;
+                    let (word, width) = &words[wi];
+                    let b = motion(a, now, w_at, w_end);
+                    let wy = base_y - (b * scaled_sz * 0.32).min(size * 0.75);
                     let w_col = if now >= w_at {
                         appearance::readable(sung_ink(lyric_color(a, c, now.min(w_end), wi as f32)), stage_bg)
                     } else if a.on("music_show_rest") {
@@ -1025,28 +871,25 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
                     } else {
                         alpha(waiting, 0.32)
                     };
-                    let g = p.layout_no_wrap(word_str, font.clone(), w_col);
-                    let draw_pos = pos2(wx, wy - g.size().y * 0.5);
-                    if lit {
-                        glow_text(&p, draw_pos, &g, w_col);
-                    }
-                    p.galley(draw_pos, g, w_col);
+                    let center = pos2(x + width * fit * 0.5, wy);
+                    sing_word(&p, a, &family, center, word, scaled_sz,
+                        (width + gap * 0.86) * fit, w_col, waiting, (now - w_at) / (w_end - w_at).max(0.01));
+                    x += (width + gap) * fit;
                 }
             } else {
-                let at = r.center() + vec2(0., size * (delta as f32 * 1.23));
+                let at = r.center() + vec2(0., spacing * (delta as f32 + slide));
                 label(
                     &p,
                     &family,
                     at,
                     &l.text,
-                    size * 0.54,
+                    size * (0.54 + if delta == -1 { slide * 0.35 } else { 0. }),
                     r.width() * 0.97,
                     if delta < 0 {
-                        sung_ink(lyric_color(a, c, l.display_end(), 0.))
+                        alpha(sung_ink(lyric_color(a, c, l.display_end(), 0.)), (1. + (delta as f32 + slide) * 0.28).max(0.12))
                     } else {
                         alpha(waiting, 0.86 - 0.19 * delta as f32)
                     },
-                    false,
                 );
             }
         }
@@ -1058,40 +901,47 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
     let portrait = (a.aspect() < 1.).then(|| PortraitRow::new(r.width(), row));
     let gap = portrait.as_ref().map_or(gap.min(r.width() / 24.).min(row / 11.), |v| v.gap);
     let notes = a.active_notes();
-    let clef_w = gap * 3.2;
+    let minimal = a.on("staff_minimal");
+    let rails = rail_style(a);
+    let clef_w = if minimal { 0. } else { gap * 3.2 };
     let note_area_w = (r.width() - clef_w).max(1.0);
     let (target_size, spacing) = match &portrait {
         Some(v) => (v.size, (v.size * 2.15).max(gap * 3.8)),
         None => ((row * 0.21).min(31.), (gap * 5.).max(42.)),
     };
-    let slots = ((note_area_w / spacing).floor() as usize).clamp(4, 16);
+    let target_size = (target_size * scale).min(row * 0.235);
+    let slots = ((note_area_w / (spacing * ratio(a, "word_space"))).floor() as usize).clamp(4, 16);
     let step = note_area_w / slots as f32;
     let active = notes.partition_point(|n| n.at <= now).saturating_sub(1);
     let layout = song_layout(&p, &family, notes, slots, note_area_w, target_size);
     let page = layout.page_start(active, rows);
     // A short fade on the new system, without delaying the playback clock.
     let mut p = p.clone();
-    if page > 0 {
+    let mut slide = 0.;
+    if page > 0 && !a.on("reduce_motion") {
         if let Some(first) = notes.get(layout.starts[page]) {
             let phase = ((now-first.at)/0.18).clamp(0.,1.);
-            p.set_opacity(0.42 + 0.58 * phase * phase * (3. - 2. * phase));
+            slide = (1. - ease(phase)) * row * 0.10;
+            p.set_opacity(0.42 + 0.58 * ease(phase));
         }
     }
     let font_size = layout.size;
     let pulse = if a.playing() && a.reactive() { a.pulse().clamp(0.0, 1.0) } else { 0.0 };
     let hi_gfx = quality(a) > 0;
     let staff_ink = tone(a, c, 1);
-    let clef_color = tone(a, c, 2);
+    let bass = if a.reactive() && a.playing() { a.reaction.bass.clamp(0., 1.) } else { 0. };
+    let clef_color = mix(tone(a, c, 2), Color32::WHITE, 0.18 * bass * a.strength(2) as f32 / 100.);
 
     for j in 0..rows {
-        let top = r.top() + row * j as f32;
+        let top = r.top() + row * j as f32 + slide;
         let middle = top + portrait.as_ref().map_or(row * 0.48, |v| v.middle);
         let half = gap * (lines - 1) as f32 * 0.5;
         let Some(&end) = layout.starts.get(page + j + 1) else {
+            if minimal { continue; }
             // Draw empty vignette staff lines if fewer notes than rows
             for k in 0..lines {
                 let y = middle - half + gap * k as f32;
-                draw_vignette_staff_line(&p, r.left(), r.right(), y, staff_ink, None, &[]);
+                draw_vignette_staff_line(&p, r.left(), r.right(), y, staff_ink, None, &[], rails);
             }
             draw_treble_clef(&p, r.left() + clef_w * 0.48, middle, gap, clef_color);
             continue;
@@ -1109,7 +959,7 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
         for index in start..end {
             let w = layout.widths[index];
             let n = &notes[index];
-            if now >= n.at && now < n.end {
+            if a.cfg["staff_scan"] != false && now >= n.at && now < n.end {
                 let phase = ((now - n.at) / (n.end - n.at).max(0.14)).clamp(0., 1.);
                 active_spot = Some((scan_x + w * phase, mix(staff_ink, Color32::WHITE, 0.24 + pulse * 0.35)));
             }
@@ -1121,7 +971,7 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             // Live pitch detection extends n.end while the pitch is sustained.
             // Use a fixed envelope there so extending a note cannot restart its fall.
             let motion_end = if a.score.notes.is_empty() { n.at + 0.55 } else { n.end };
-            let bounce = word_bounce(now, n.at, motion_end, bounce_mul);
+            let bounce = motion(a, now, n.at, motion_end);
             let rest_text = (top + portrait.as_ref().map_or(row * 0.83, |v| v.text))
                 .max(base_y + rad + layout.ascent + 0.5);
             let (y, text_y) = pair_positions(base_y, rest_text, top, gap, rad, dur, bounce);
@@ -1133,22 +983,24 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             scan_x += w;
         }
 
-        // 5 vignette staff lines + active playhead spotlight glow
-        for k in 0..lines {
-            let y = middle - half + gap * k as f32;
-            draw_vignette_staff_line(&p, r.left(), r.right(), y, staff_ink, active_spot, &words);
-        }
+        if !minimal {
+            // Vignette staff lines + active playhead spotlight glow
+            for k in 0..lines {
+                let y = middle - half + gap * k as f32;
+                draw_vignette_staff_line(&p, r.left(), r.right(), y, staff_ink, active_spot, &words, rails);
+            }
 
-        // Vẽ khóa Sol vector ở đầu mỗi khuôn nhạc + hào quang nhẹ theo nhịp
-        let clef_cx = r.left() + clef_w * 0.48;
-        if hi_gfx {
-            p.circle_filled(
-                pos2(clef_cx, middle),
-                gap * (1.8 + pulse * 0.35),
-                alpha(clef_color, 0.08 + pulse * 0.05),
-            );
+            // Vẽ khóa Sol vector ở đầu mỗi khuôn nhạc + hào quang nhẹ theo nhịp
+            let clef_cx = r.left() + clef_w * 0.48;
+            if hi_gfx {
+                p.circle_filled(
+                    pos2(clef_cx, middle),
+                    gap * (1.8 + pulse * 0.35),
+                    alpha(clef_color, 0.08 + pulse * 0.05),
+                );
+            }
+            draw_treble_clef(&p, clef_cx, middle, gap, clef_color);
         }
-        draw_treble_clef(&p, clef_cx, middle, gap, clef_color);
 
         let mut left = r.left() + clef_w;
         if portrait.is_some() {
@@ -1159,19 +1011,23 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
             let width = layout.widths[index];
             let x = left + width * 0.5;
             left += width;
-            if index == start || notes[index - 1].measure != n.measure {
+            if !minimal && (index == start || notes[index - 1].measure != n.measure) {
                 let bx = x - width * 0.5;
                 p.line_segment(
                     [pos2(bx, middle - half), pos2(bx, middle + half)],
-                    Stroke::new(1., alpha(staff_ink, 0.45)),
+                    Stroke::new(rails.0, alpha(staff_ink, 0.45 * rails.1)),
                 );
             }
             let (y, text_y, rad, dur, bounce) = positions[index - start];
             let on = now >= n.at && now < n.end;
             let word_col = lyric_color(a, c, now.min(n.end), index as f32);
-            // Exact same color for both musical note and lyric word before, during, and after bounce!
+            // Lyrics sweep into the same ink as the corresponding note.
             let shared_col = timed_color(now, n.at, word_col, waiting, stage_bg);
             let pos = pos2(x, y);
+            if hi_gfx && now < n.at && n.at - now < 0.18 {
+                let prepare = ease(1. - (n.at - now) / 0.18);
+                p.circle_filled(pos, rad * (1.3 + prepare), alpha(waiting, prepare * 0.22));
+            }
             if on {
                 // Expanding Note Ripple Ring on beat hit + soft ambient note halo
                 let ripple_u = ((now - n.at) / 0.42).clamp(0.0, 1.0);
@@ -1189,7 +1045,8 @@ pub fn draw(p: &Painter, r: Rect, a: &App, c: Color32, elapsed: f32) {
                 }
             }
             draw_musical_note(&p, pos, rad, gap, dur, shared_col, n.alter);
-            label(&p, &family, pos2(x, text_y), &n.lyric, font_size, width, shared_col, on);
+            sing_word(&p, a, &family, pos2(x, text_y), &n.lyric, font_size, width,
+                      shared_col, waiting, (now - n.at) / (n.end - n.at).max(0.01));
         }
     }
 }
@@ -1203,10 +1060,12 @@ fn draw_vignette_staff_line(
     base: Color32,
     spotlight: Option<(f32, Color32)>,
     words: &[Rect],
+    (thickness, opacity): (f32, f32),
 ) {
+    if opacity <= 0. { return; }
     let w = (right - left).max(1.0);
     if w < 12.0 {
-        p.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(1.0, alpha(base, 0.38)));
+        p.line_segment([pos2(left, y), pos2(right, y)], Stroke::new(thickness, alpha(base, 0.38 * opacity)));
         return;
     }
     let mut stops: Vec<(f32, Color32)> = Vec::with_capacity(8);
@@ -1260,7 +1119,7 @@ fn draw_vignette_staff_line(
     let stride = profile.len() as u32;
     for (i, &(x, col)) in stops.iter().enumerate() {
         for (dy, strength) in profile {
-            mesh.colored_vertex(pos2(x, y + dy), col.gamma_multiply(strength));
+            mesh.colored_vertex(pos2(x, y + dy * thickness), col.gamma_multiply(strength * opacity));
         }
         if i > 0 {
             let start = (i - 1) as u32 * stride;
@@ -1272,6 +1131,25 @@ fn draw_vignette_staff_line(
     }
     p.add(mesh);
 }
+#[test]
+fn motion_settings_keep_onset_and_land_cleanly() {
+    let mut a = App::new(env::temp_dir().join("glass-bounce-curve"));
+    a.cfg["bounce_height"] = 1.0.into();
+    for speed in [60, 100, 180] {
+        a.cfg["bounce_speed"] = speed.into();
+        for rebound in [0, 35] {
+            a.cfg["rebound"] = rebound.into();
+            assert_eq!(motion(&a, 0.999, 1., 1.5), 0.);
+            assert_eq!(motion(&a, 1., 1., 1.5), 0.);
+            assert!(motion(&a, 1.08, 1., 1.5) > 0.99);
+            assert_eq!(motion(&a, 2.5, 1., 1.5), 0.);
+        }
+    }
+    a.cfg["rail_opacity"] = (-20).into();
+    a.cfg["rail_width"] = 400.into();
+    assert_eq!(rail_style(&a), (2.2, 0.));
+}
+
 #[test]
 fn waiting_tone_switches_at_timestamp() {
     let mut a = App::new(std::env::temp_dir().join("studio-waiting-tone"));

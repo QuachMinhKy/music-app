@@ -19,6 +19,7 @@ const PARTICLE_INK: u32 = 1 << 26;
 pub const BOLD_FLAG: u32 = B;
 pub type Cell = (char, u32);
 /// Native text overlays keep the terminal grid's hit targets and right-hand controls.
+#[derive(Clone)]
 pub struct MenuText {
     pub row: usize,
     pub end: usize,
@@ -34,6 +35,8 @@ pub struct Frame {
     pub tools_row: usize,
     pub selected_row: Option<usize>,
     pub menu_text: Vec<MenuText>,
+    // First visible row, visible count, scroll offset, total entries.
+    pub menu_scroll: Option<(usize, usize, usize, usize)>,
     pub controls: Option<(usize, usize, Option<(usize, usize, usize)>)>,
     pub w: usize,
     pub h: usize,
@@ -1871,7 +1874,9 @@ impl Frame {
             if song_liked && w >= 10 {
                 self.put(w - 5, y, '♥', B | 0xff506e);
             }
-            if has_scroll {
+            if has_scroll && native_text {
+                self.menu_scroll = Some((l.first, count, start, items.len()));
+            } else if has_scroll {
                 let last = items.len() - count;
                 let thumb = (((count - 1) * start) as f32 / last as f32).round_ties_even() as usize;
                 self.put(
@@ -1900,7 +1905,8 @@ impl Frame {
                     "Đang chọn: {}",
                     a.song().map_or("Chưa có bài", |s| &s.title)
                 ),
-                1 => "Mở hộp thoại chọn file nhạc & lyric để thêm vào music/".into(),
+                1 if a.kaggle.as_ref().is_some_and(|k| k.song_index.is_some()) => "Mỗi bài mới được lưu trong một dataset Kaggle riêng tư".into(),
+                1 => "Chọn tệp nhạc và lời để thêm vào thư viện".into(),
                 2 => format!(
                     "Xem thử trực tiếp & lọc {} hiệu ứng lyric",
                     a.effects().len()
@@ -2401,7 +2407,9 @@ impl Frame {
                 }
                 self.center(top, &clip("XÁC NHẬN XÓA BÀI HÁT", box_w - 2), B | 0xff7088);
                 self.center(top + 2, &clip(&format!("\"{title}\""), box_w - 4), WHITE);
-                let dest = if a.kaggle.as_ref().is_some_and(|k| k.enabled) {
+                let dest = if a.kaggle.as_ref().is_some_and(|k| k.song_index.is_some()) {
+                    "Gỡ khỏi danh mục, giữ tệp Kaggle"
+                } else if a.kaggle.as_ref().is_some_and(|k| k.enabled) {
                     "Sẽ xóa khỏi Kaggle Dataset"
                 } else {
                     "Sẽ xóa tệp khỏi ổ cứng"
@@ -2453,6 +2461,7 @@ impl Frame {
         let mut f = Frame {
             tools_row: 0,
             selected_row: None,
+            menu_scroll: None,
             menu_text: Vec::new(),
             controls: None,
             w,

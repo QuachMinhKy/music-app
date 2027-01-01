@@ -212,6 +212,22 @@ pub fn panel(p: &Painter, rect: Rect, bg: Color32, accent: Color32, radius: f32)
             );
         }
     }
+    post::rim(p, rect, radius, accent, None);
+    if let Some(mouse) = p.ctx().input(|i| i.pointer.hover_pos()).filter(|m| rect.contains(*m)) {
+        let cx = mouse.x.clamp(x_l.min(x_r), x_r.max(x_l));
+        let range = (rect.width() * 0.22).min(105.);
+        let intensity = (1. - (mouse.y - rect.top()) / rect.height()).powi(2);
+        for i in 0..16 {
+            let offset = (i as f32 - 7.5) / 8.;
+            let x = cx + range * offset;
+            let from = (x - range / 16.).max(x_l);
+            let to = (x + range / 16.).min(x_r);
+            if to > from {
+                p.line_segment([pos2(from,y_t),pos2(to,y_t)],
+                    Stroke::new(1.7, alpha(spec_white, intensity * 0.44 * (1. - offset.abs()))));
+            }
+        }
+    }
     // Left vertical specular gleam near top-left corner
     let y_l0 = rect.top() + r_in;
     let y_l1 = (rect.top() + rect.height() * 0.42).min(rect.bottom() - r_in);
@@ -237,6 +253,57 @@ pub fn bloom(p: &Painter, at: Pos2, g: &Arc<egui::Galley>, color: Color32, radiu
     }
 }
 
+#[derive(Default)]
+pub struct MenuMotion {
+    previous: Option<Menu>,
+    groups: [bool; 5],
+    changed: f32,
+    direction: f32,
+    pub progress: f32,
+    pub last_panel: Option<Rect>,
+    pub last_lines: Vec<music::view::MenuText>,
+    scroll_at: f32,
+    last_selection: Option<(usize, usize)>,
+}
+
+impl MenuMotion {
+    pub fn update(&mut self, a: &App, time: f32) {
+        let groups = a.home_groups();
+        let fold = a.menu == Menu::Home && self.groups != groups;
+        if self.previous != Some(a.menu) || fold {
+            self.direction = if fold && self.groups > groups { -1. } else { 1. };
+            self.changed = time;
+            self.scroll_at = time;
+            self.groups = groups;
+            self.previous = Some(a.menu);
+        }
+        let t = ((time - self.changed) / 0.16).clamp(0., 1.);
+        self.progress = if a.on("reduce_motion") { 1. } else { 1. - (1. - t).powi(3) };
+    }
+
+    pub fn offset(&self, height: f32) -> Vec2 {
+        vec2(0., (1. - self.progress) * height * 0.42 * self.direction)
+    }
+
+    pub fn scrollbar(&mut self, p: &Painter, frame: &Frame, origin: Pos2, cell: Vec2, time: f32, accent: Color32) {
+        let Some((first,count,start,total)) = frame.menu_scroll else { return; };
+        let x = origin.x + (frame.w as f32 - 2.12) * cell.x;
+        let y = origin.y + first as f32 * cell.y;
+        let height = count as f32 * cell.y;
+        let selection = Some((frame.selected_row.unwrap_or(0), start));
+        if self.last_selection != selection || p.ctx().input(|i| i.pointer.hover_pos().is_some_and(|m| (m.x-x).abs() < 24.)) {
+            self.last_selection = selection;
+            self.scroll_at = time;
+        }
+        let visibility = ((self.scroll_at + 1.45 - time) / 0.35).clamp(0., 1.);
+        if visibility == 0. { return; }
+        let length = (height * count as f32 / total as f32).max(10.).min(height);
+        let top = y + (height-length) * start as f32 / (total-count) as f32;
+        p.rect_filled(Rect::from_min_size(pos2(x-1.5,top),vec2(3.,length)),2,
+                      alpha(stage::neon(accent),0.70*visibility));
+    }
+}
+
 pub fn menu_line(p: &Painter, line: &music::view::MenuText, origin: Pos2, cell: Vec2,
                  accent: Color32, selected: bool) {
     use music::view::MenuTextKind::*;
@@ -249,7 +316,7 @@ pub fn menu_line(p: &Painter, line: &music::view::MenuText, origin: Pos2, cell: 
     let (size, ink) = match line.kind {
         Heading => (1.22, mix(neon, Color32::WHITE, 0.82)),
         Caption | Navigation => (0.88, mix(accent, Color32::WHITE, 0.65)),
-        Group => (0.94, neon),
+        Group => (0.94, mix(neon, Color32::WHITE, 0.34)),
         Item | Setting => (0.94, mix(accent, Color32::WHITE, if selected { 0.98 } else { 0.76 })),
     };
     let row = matches!(line.kind, Item | Setting | Group);
@@ -278,7 +345,7 @@ pub fn menu_line(p: &Painter, line: &music::view::MenuText, origin: Pos2, cell: 
     if row {
         at.x = left + indent - g.mesh_bounds.left();
         if line.kind == Group {
-            p.galley(at + vec2(h * 0.035, 0.), g.clone(), ink);
+            p.galley_with_override_text_color(at + vec2(h * 0.035, 0.), g.clone(), alpha(ink, 0.46));
         }
         if selected {
             let mark = pos2(left + 0.55 * cell.x, y);
@@ -615,7 +682,8 @@ pub fn popup_window_controls(
         tab.advance(dt, over, hovered.is_some() && !over, down);
         let u = tab.lift.min(1.);
         let rise = (tab.lift * max_rise - tab.press).max(0.);
-        let neon_col = mix(theme, Color32::WHITE, 0.12 * u + 0.12 * tab.light);
+        let tint = if i == 2 { mix(theme, Color32::from_rgb(255, 65, 88), u * u) } else { theme };
+        let neon_col = mix(tint, Color32::WHITE, 0.12 * u + 0.12 * tab.light);
         let bright_core = mix(neon_col, Color32::WHITE, 0.78);
         let left = cx - half_w;
         let right = cx + half_w;

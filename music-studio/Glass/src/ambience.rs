@@ -356,6 +356,7 @@ mod tests {
         Frame {
             tools_row: 0,
             selected_row: None,
+            menu_scroll: None,
             menu_text: Vec::new(),
             controls: None,
             w: 52,
